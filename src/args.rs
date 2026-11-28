@@ -14,11 +14,12 @@ VMs:
   create <system> [--name <vm>] [--cpus <n>] [--memory <GiB>] [--disk <GiB>]
          [--screen <w>x<h>[@<scale>]]
                           install a system unattended and start it; systems: macos-27,
-                          macos-26, macos-15, ubuntu-24.04, ubuntu-22.04, debian-13, fedora-45,
-                          windows-11 (needs brew install qemu swtpm wimlib). --screen: its size
-                          in points, a shot's pixels, at 1 or 2 pixels each on macOS, 1 on
-                          Linux and Windows; 1600x900@2 on macOS and 1920x1080 on the others
-                          when left out
+                          macos-26, macos-15, ubuntu-24.04, ubuntu-24.04-cinnamon (Linux Mint
+                          22.3's desktop, built at its first create), ubuntu-22.04, debian-13,
+                          fedora-45, windows-11 (needs brew install qemu swtpm wimlib).
+                          --screen: its size in points, a shot's pixels, at 1 or 2 pixels each
+                          on macOS, 1 on Linux and Windows; 1600x900@2 on macOS and 1920x1080
+                          on the others when left out
   start <vm>              start in the background, wait for the desktop
   stop <vm> [--force]     shut down; --force stops at once
   list                    the VMs, their systems and states
@@ -60,10 +61,12 @@ The screen, from the host:
   key <vm> <keys>         press keys together, e.g. enter, cmd+space, ctrl+alt+t
 
 The desktop's elements, read by agent-desktop, which trivm puts in the guest at the first use
-(on macOS with its Accessibility grant, which needs SIP off; not on ubuntu-22.04 or Windows):
-  ui <vm> [--app <name>]  the visible windows, all apps' or one's, and macOS's menu bar, with
-                          their elements, a line each: role, \"name\", = \"value\", [states] and
-                          frame (x,y wxh in a shot's pixels)
+(on macOS with its Accessibility grant, which needs SIP off; on Windows with Microsoft's Visual
+C++ runtime; not on ubuntu-22.04):
+  ui <vm> [--app <name>]  the visible windows, all apps' or one's (its name in any case, .exe
+                          optional on Windows), and macOS's menu bar, with their elements, a line
+                          each: role, \"name\", = \"value\", [states] and frame (x,y wxh in a
+                          shot's pixels)
   click <vm> --name <text> [--app <name>] [--right] [--double]
                           click the element of that name, else of it in any case, else the one
                           whose name holds it, its window raised first
