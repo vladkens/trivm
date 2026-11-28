@@ -212,9 +212,10 @@ EOF
 "#;
 
 /// `desktop <program> [args]` on Linux: a service of the user's systemd, with the desktop's
-/// environment (sshd's `DISPLAY` if it gave none), arguments' `$` doubled against systemd's
-/// expansion, forks kept; a failed unit is reset once read, or 10 s on by a later call.
-const LINUX_DESKTOP: &str = r#"desktop() {
+/// environment and the variables the command exported or changed (sshd's `DISPLAY` if the desktop
+/// gave none); `$` doubled against systemd's expansion; forks kept; failed units reset.
+const LINUX_DESKTOP: &str = r#"_desktop_env=$(for k in $(compgen -e); do printf '%s=%q\n' "$k" "${!k}"; done)
+desktop() {
   if [ $# -eq 0 ]; then
     echo 'usage: desktop <program> [args]' >&2
     return 2
@@ -234,6 +235,13 @@ const LINUX_DESKTOP: &str = r#"desktop() {
   fi
   shift
   set -- "$exe" "${@//\$/\$\$}"
+  for k in $(compgen -e); do
+    case $k in PWD | OLDPWD | SHLVL | _) continue ;; esac
+    case $'\n'$_desktop_env$'\n' in
+      *$'\n'"$k=$(printf %q "${!k}")"$'\n'*) ;;
+      *) set -- -E "$k=${!k}" "$@" ;;
+    esac
+  done
   if ! systemctl --user show-environment | grep -Eq '^(WAYLAND_)?DISPLAY='; then
     set -- -E "DISPLAY=$DISPLAY" "$@"
   fi
