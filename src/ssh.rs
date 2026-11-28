@@ -310,15 +310,25 @@ pub fn interactive(vm: &Vm) -> io::Result<ExitStatus> {
   cmd.status()
 }
 
+/// The VM and the path of a `cp` side that names a VM's file, `<vm>:<path>`.
+pub fn vm_path(x: &str) -> Option<(&str, &str)> {
+  x.split_once(':').filter(|(name, _)| !name.is_empty() && !name.contains('/'))
+}
+
 /// `scp -r` between the host and VMs, `<vm>:<path>` naming a VM's file; a VM whose SSH is a
 /// forwarded port is an `scp://` URL, whose path is from the user's home, or absolute after `/`.
+/// A host's file that isn't there fails as a VM's does in scp, not with its 255.
 pub fn cp(src: &str, dst: &str) -> io::Result<ExitStatus> {
-  let side = |x: &str| -> io::Result<String> {
-    let Some((name, path)) = x.split_once(':') else { return Ok(x.to_string()) };
-    if name.is_empty() || name.contains('/') {
-      return Ok(x.to_string());
+  if vm_path(src).is_none() {
+    match Path::new(src).try_exists() {
+      Ok(true) => {}
+      Ok(false) => return Err(bad(format!("{src}: No such file or directory"))),
+      Err(e) => return Err(bad(format!("{src}: {e}"))),
     }
+  }
 
+  let side = |x: &str| -> io::Result<String> {
+    let Some((name, path)) = vm_path(x) else { return Ok(x.to_string()) };
     let vm = Vm::open(name)?;
     let (ip, port) = ip(&vm)?;
     Ok(url(&ip, port, path))
@@ -445,6 +455,19 @@ mod tests {
       let out = String::from_utf8_lossy(&out.stdout);
       assert_eq!(out, "2\ndesktop: no program /nope\n127\n", "{shell}");
     }
+  }
+
+  #[test]
+  fn sides() {
+    assert_eq!(vm_path("a:/x"), Some(("a", "/x")));
+    assert_eq!(vm_path("a:"), Some(("a", "")));
+    assert_eq!(vm_path("./a:b"), None);
+    assert_eq!(vm_path(":x"), None);
+    assert_eq!(vm_path("x"), None);
+
+    // A host's file that isn't there, before any VM is looked up.
+    let err = cp("/nonexistent-x", "nonexistent-vm:/tmp").unwrap_err();
+    assert_eq!(err.to_string(), "/nonexistent-x: No such file or directory");
   }
 
   #[test]

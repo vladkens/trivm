@@ -60,6 +60,8 @@ fn start_cli() -> io::Result<ExitCode> {
     Cmd::Help => print!("{}", args::HELP),
     Cmd::Version => println!("trivm {}", env!("CARGO_PKG_VERSION")),
     Cmd::Create { system, name, cpus, memory, disk, screen } => {
+      system::find(&system)?;
+      name.as_deref().map(vm::named).transpose()?;
       signed()?;
       system::create(&system, name, cpus, memory, disk, screen.as_deref())?;
     }

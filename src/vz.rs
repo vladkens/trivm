@@ -343,7 +343,7 @@ fn main<R: Send>(
   run_on_main(move |mtm| {
     STATE.with(|s| match s.borrow_mut().as_mut() {
       Some(s) => f(s, mtm),
-      None => Err(bad("the VM isn't set up yet")),
+      None => Err(io::Error::new(io::ErrorKind::WouldBlock, "the VM isn't set up yet")),
     })
   })
 }
@@ -501,11 +501,12 @@ fn handle(req: &str) -> io::Result<String> {
 
     ["shot"] | ["shot", "full"] => {
       let (path, full) = (body.to_string(), words.len() == 2);
-      // A display just shown needs a moment for its first frame.
+      // A display just shown needs a moment for its first frame; what isn't there yet would block.
       for _ in 0..50 {
         let path = path.clone();
         match main(move |s, _| s.display.shot(Path::new(&path), full)) {
           Ok((w, h)) => return Ok(format!("{w}x{h}")),
+          Err(e) if e.kind() != io::ErrorKind::WouldBlock => return Err(e),
           Err(_) => thread::sleep(Duration::from_millis(100)),
         }
       }
