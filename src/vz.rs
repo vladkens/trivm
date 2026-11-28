@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
+use std::ops::RangeInclusive;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::mpsc;
@@ -217,11 +218,25 @@ fn disk(
   }
 }
 
+/// The CPUs and the memory in bytes VZ allows a VM: up to 64 CPUs whatever the Mac's cores.
+pub fn limits() -> (RangeInclusive<u64>, RangeInclusive<u64>) {
+  // SAFETY: class properties.
+  unsafe {
+    let cpus = VZVirtualMachineConfiguration::minimumAllowedCPUCount() as u64
+      ..=VZVirtualMachineConfiguration::maximumAllowedCPUCount() as u64;
+    let memory = VZVirtualMachineConfiguration::minimumAllowedMemorySize()
+      ..=VZVirtualMachineConfiguration::maximumAllowedMemorySize();
+    (cpus, memory)
+  }
+}
+
 // MARK: Platform files
 
-/// macOS's `hardware.bin`, `machine.bin` and `aux.img`, for the hardware model the IPSW asks
-/// for; checks that this Mac runs it.
-pub fn mac_platform(vm: &Vm, ipsw: &Path) -> io::Result<()> {
+/// What `read` takes from the IPSW's requirements for this Mac; fails when this Mac can't run it.
+fn requirements<T: Send + 'static>(
+  ipsw: &Path,
+  read: impl Fn(&VZMacOSConfigurationRequirements) -> T + Send + 'static,
+) -> io::Result<T> {
   let (tx, rx) = mpsc::channel();
   let block = RcBlock::new(move |image: *mut VZMacOSRestoreImage, e: *mut NSError| {
     // SAFETY: a valid image or null, as the error says.
@@ -229,16 +244,31 @@ pub fn mac_platform(vm: &Vm, ipsw: &Path) -> io::Result<()> {
       None => Err(message(e)),
       Some(image) => match unsafe { image.mostFeaturefulSupportedConfiguration() } {
         None => Err("this Mac can't run this macOS".to_string()),
-        Some(req) => Ok(unsafe { req.hardwareModel().dataRepresentation() }.to_vec()),
+        Some(req) => Ok(read(&req)),
       },
     };
 
     let _ = tx.send(res);
   });
 
-  // SAFETY: the block lives until it is called; `wait` runs the queue that calls it.
+  // SAFETY: the block lives until it is called, on any thread; `wait` takes what it sends.
   unsafe { VZMacOSRestoreImage::loadFileURL_completionHandler(&url(ipsw), &block) };
-  let hw = wait(&rx).map_err(|e| bad(format!("{}: {e}", ipsw.display())))?;
+  wait(&rx).map_err(|e| bad(format!("{}: {e}", ipsw.display())))
+}
+
+/// The fewest CPUs and the least memory in bytes the IPSW's macOS runs with.
+pub fn mac_minimum(ipsw: &Path) -> io::Result<(u64, u64)> {
+  // SAFETY: plain properties.
+  requirements(ipsw, |x| unsafe {
+    (x.minimumSupportedCPUCount() as u64, x.minimumSupportedMemorySize())
+  })
+}
+
+/// macOS's `hardware.bin`, `machine.bin` and `aux.img`, for the hardware model the IPSW asks
+/// for; checks that this Mac runs it.
+pub fn mac_platform(vm: &Vm, ipsw: &Path) -> io::Result<()> {
+  // SAFETY: plain properties.
+  let hw = requirements(ipsw, |x| unsafe { x.hardwareModel().dataRepresentation() }.to_vec())?;
 
   // SAFETY: plain objects from data just read.
   unsafe {
