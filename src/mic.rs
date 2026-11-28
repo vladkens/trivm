@@ -56,16 +56,31 @@ const MODULES: [&str; 3] = [
   r#"module-remap-source master=trivm-mic-in.monitor source_name=trivm-mic channels=1 channel_map=mono source_properties='device.description="trivm microphone"'"#,
 ];
 
+/// Each Linux script's start: no `DISPLAY` (sshd's `:0`), from which libpulse would ask X11 for
+/// the server, and Xwayland lets no SSH session in. `alsa` succeeds when ALSA's plugin for the
+/// server (for apps recording through ALSA, cpal's) is there; its packages in `deb` and `rpm`.
+const LINUX: &str = r#"unset DISPLAY
+alsa() {
+  case $(pactl info) in
+    *PipeWire*) deb=pipewire-alsa rpm=pipewire-alsa ;;
+    *) deb=libasound2-plugins rpm=alsa-plugins-pulseaudio ;;
+  esac
+  [ "$(dpkg-query -W -f '${Status}' $deb 2>/dev/null)" = "install ok installed" ] ||
+    rpm -q $rpm >/dev/null 2>&1
+}
+"#;
+
 /// Starts the user's audio server, PipeWire's or PulseAudio, by its socket: the session that
-/// installed it didn't. Exits 3 unless the microphone is there.
+/// installed it didn't. Exits 3 unless the microphone and ALSA's plugin are there.
 const LINUX_HAS: &str = r#"systemctl --user start pipewire-pulse.socket 2>/dev/null ||
   systemctl --user start pulseaudio.socket 2>/dev/null || true
 pactl list short sources 2>/dev/null | grep -q "	trivm-mic	" || exit 3
+alsa || exit 3
 "#;
 
 /// Puts the modules in the audio server's config, for each login, and loads them now unless the
 /// server, started by `pactl` here, read them; makes the microphone the default input and the
-/// speaker the default output.
+/// speaker the default output; installs ALSA's plugin.
 const LINUX_INSTALL: &str = r#"set -e
 if ! command -v pactl >/dev/null; then
   sudo -n apt-get install -y pulseaudio-utils >/dev/null 2>&1 ||
@@ -85,6 +100,9 @@ $LOAD
 fi
 pactl set-default-sink trivm-speaker
 pactl set-default-source trivm-mic
+if ! alsa; then
+  sudo -n apt-get install -y $deb >/dev/null 2>&1 || sudo -n dnf install -y -q $rpm >/dev/null 2>&1
+fi
 "#;
 
 /// Plays the samples on stdin into the microphone.
@@ -100,7 +118,10 @@ pub fn mic(name: &str, file: Option<&str>) -> io::Result<()> {
 
   let wav = file.map(convert).transpose()?;
   match vm.config.os() {
-    Os::Linux => guest(&vm, LINUX_HAS, LINUX_PLAY, wav.as_deref().map(samples).transpose()?),
+    Os::Linux => {
+      let (has, play) = (format!("{LINUX}{LINUX_HAS}"), format!("{LINUX}{LINUX_PLAY}"));
+      guest(&vm, &has, &play, wav.as_deref().map(samples).transpose()?)
+    }
     Os::Macos => guest(&vm, MACOS_HAS, MACOS_PLAY, wav.as_deref()),
     Os::Windows => windows(&vm, wav.as_deref().map(samples).transpose()?),
   }
@@ -177,7 +198,8 @@ fn install(vm: &Vm) -> io::Result<()> {
   }
 }
 
-/// `LINUX_INSTALL` with PulseAudio's config (`PA`), PipeWire's (`PW`) and the modules loaded.
+/// `LINUX_INSTALL` after `LINUX`, with PulseAudio's config (`PA`), PipeWire's (`PW`) and the
+/// modules loaded.
 fn linux_install() -> String {
   let pa: Vec<_> = MODULES.iter().map(|x| format!("load-module {x}")).collect();
   let pa =
@@ -198,7 +220,7 @@ fn linux_install() -> String {
     .collect();
 
   let vars = format!("PA={}\nPW={}\n", ssh::quote(&pa), ssh::quote(&pw));
-  format!("{vars}{}", LINUX_INSTALL.replace("$LOAD", &load.join("\n")))
+  format!("{vars}{LINUX}{}", LINUX_INSTALL.replace("$LOAD", &load.join("\n")))
 }
 
 /// Runs a script in the guest with `data` on its stdin.
@@ -454,7 +476,9 @@ mod tests {
     let script = linux_install();
     assert!(script.contains("pactl load-module module-null-sink 'sink_name=trivm-speaker "));
     assert!(script.contains(r#"args = "module-remap-source master=trivm-mic-in.monitor "#));
-    assert!(lint(&script) && lint(LINUX_HAS) && lint(MACOS_HAS) && lint(MACOS_INSTALL));
+    assert!(script.contains("\nunset DISPLAY\n"));
+    let has = format!("{LINUX}{LINUX_HAS}");
+    assert!(lint(&script) && lint(&has) && lint(MACOS_HAS) && lint(MACOS_INSTALL));
   }
 
   #[test]
