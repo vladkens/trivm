@@ -57,6 +57,10 @@ fn display(vm: &Vm, setup: bool) -> String {
   }
 }
 
+/// The most CPUs QEMU runs on Hypervisor.framework, whatever the Mac's cores: one more fails with
+/// `HV_NO_RESOURCES` (QEMU 11.1). It takes any memory.
+pub const CPUS: u64 = 64;
+
 /// QEMU's command line for the VM, the CDs attached as USB drives.
 pub fn args(vm: &Vm, share: &Path, cds: &[PathBuf]) -> Vec<String> {
   let c = &vm.config;

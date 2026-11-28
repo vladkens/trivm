@@ -15,7 +15,7 @@ use crate::bad;
 pub const USER: &str = "user";
 pub const PASSWORD: &str = "1234";
 
-const GIB: u64 = 1 << 30;
+pub const GIB: u64 = 1 << 30;
 
 /// What a person sets: each VM's settings.
 pub fn config_dir() -> PathBuf {

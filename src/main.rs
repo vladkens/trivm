@@ -66,7 +66,10 @@ fn start_cli() -> io::Result<ExitCode> {
     Cmd::Start { vm } => start(&vm)?,
     Cmd::Stop { vm, force } => stop(&Vm::open(&vm)?, force)?,
     Cmd::List => list()?,
-    Cmd::Delete { vm } => delete(&Vm::open(&vm)?)?,
+    Cmd::Delete { vm } => {
+      let vm = Vm::open(&vm)?;
+      delete(&vm, data_ino(&vm), false)?;
+    }
     Cmd::Clone { vm, name } => _ = clone::clone(&vm, &name, vm::random_mac()?, |_| Ok(()))?,
     Cmd::Run { vm, cmd } => return Ok(status(clone::run(&vm, &cmd)?)),
     Cmd::Sip { vm, on } => permissions::sip(&vm, on)?,
@@ -479,15 +482,19 @@ fn shut_down(vm: &Vm) -> io::Result<()> {
   Ok(())
 }
 
-/// Stops the VM at once and removes it, holding its lock: it can't start or be cloned meanwhile,
-/// and one being made, cloned or set up isn't removed under it.
-fn delete(vm: &Vm) -> io::Result<()> {
-  let was = data_ino(vm);
+/// Stops the VM whose data folder is `was` at once and removes it, holding its lock: it can't start
+/// or be cloned meanwhile, and one being made, cloned or set up isn't removed under it; with `new`,
+/// only while it isn't set up, as a create's whose first start failed.
+fn delete(vm: &Vm, was: Option<u64>, new: bool) -> io::Result<()> {
   // A start setting the VM up restarts it, unheld between its two processes. The lock is checked
   // to be on the mark of the VM `was` names, not on one made again of its name.
   let setup = vm.setting_up(false)?;
   if !vm.holds(&setup)? || data_ino(vm) != was {
     return Err(bad(format!("{} was deleted meanwhile; see trivm list", vm.name)));
+  }
+
+  if new && setup.is_none() {
+    return Err(bad(format!("{} was set up meanwhile", vm.name)));
   }
 
   stop(vm, true)?;

@@ -3,10 +3,13 @@
 //! download, the VM's files, the install, and the first boot that makes the user.
 
 use std::io::{self, IsTerminal};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
+
+use objc2_foundation::NSProcessInfo;
 
 use crate::vm::{self, Config, Os, PASSWORD, Screen, USER, Vm};
 use crate::{apfs, bad, cinnamon, qcow2, qemu, run, ssh, vz, windows};
@@ -278,14 +281,26 @@ pub fn create(
     return Err(bad(format!("{name} exists; trivm delete {name} first")));
   }
 
+  let (cpus, memory) = limits(sys.os);
+  fits(&vm.config, &cpus, &memory)?;
   let file = match sys.os {
     Os::Windows => {
       tools()?;
       qemu::fits(&vm)?;
       windows_media(sys)?
     }
-    _ => download(sys.url, sys.sha256)?,
+    // VZ finds no IPSW through a symlink on its path, such as a cache shared by another home.
+    Os::Macos => fs::canonicalize(download(sys.url, sys.sha256)?)?,
+    Os::Linux => download(sys.url, sys.sha256)?,
   };
+
+  // macOS needs more, which only its IPSW says: 2 CPUs and 4 GiB for 27.
+  if sys.os == Os::Macos {
+    let (least, bytes) = vz::mac_minimum(&file)?;
+    let (cpus, memory) =
+      (least.max(*cpus.start())..=*cpus.end(), bytes.max(*memory.start())..=*memory.end());
+    fits(&vm.config, &cpus, &memory)?;
+  }
 
   // Held while installing, and while a failed install goes, so the VM isn't deleted or started in
   // the middle; listed as new.
@@ -302,9 +317,49 @@ pub fn create(
     return Err(e);
   }
 
+  let was = crate::data_ino(&vm);
   drop(hold);
 
-  crate::start(&vm.name)
+  // Nor one whose first start failed, stopped at once, if still this one and new.
+  crate::start(&vm.name).map_err(|e| {
+    match Vm::open(&vm.name).and_then(|x| crate::delete(&x, was, true)) {
+      Ok(()) => bad(format!("{e}\n{} removed", vm.name)),
+      Err(_) => e,
+    }
+  })
+}
+
+/// The CPUs and the memory in bytes a VM of the system may have: as many as runs it allows, VZ or
+/// QEMU, and this Mac has.
+fn limits(os: Os) -> (RangeInclusive<u64>, RangeInclusive<u64>) {
+  let (cpus, memory) = match os {
+    Os::Windows => (1..=qemu::CPUS, 1..=u64::MAX),
+    _ => vz::limits(),
+  };
+
+  let host = NSProcessInfo::processInfo();
+  let cores = host.processorCount() as u64;
+  (
+    *cpus.start()..=cores.min(*cpus.end()),
+    *memory.start()..=host.physicalMemory().min(*memory.end()),
+  )
+}
+
+/// Fails unless the VM's CPUs and its memory, in whole GiB, are within those.
+fn fits(c: &Config, cpus: &RangeInclusive<u64>, memory: &RangeInclusive<u64>) -> io::Result<()> {
+  let memory = memory.start().div_ceil(vm::GIB)..=memory.end() / vm::GIB;
+  let all = [("--cpus", c.cpus, cpus, ""), ("--memory", c.memory, &memory, " GiB")];
+  for (flag, n, x, unit) in all {
+    if (n as u64) < *x.start() {
+      return Err(bad(format!("{flag} {n}: {} needs {}{unit} at least", c.system, x.start())));
+    }
+
+    if n as u64 > *x.end() {
+      return Err(bad(format!("{flag} {n}: {}{unit} at most on this Mac", x.end())));
+    }
+  }
+
+  Ok(())
 }
 
 fn sparse(path: &Path, bytes: u64) -> io::Result<()> {
@@ -319,8 +374,6 @@ fn sparse(path: &Path, bytes: u64) -> io::Result<()> {
 // MARK: macOS
 
 fn macos(vm: &Vm, ipsw: &Path) -> io::Result<()> {
-  // VZ finds no IPSW through a symlink on its path, such as a cache shared by another home.
-  let ipsw = &fs::canonicalize(ipsw)?;
   sparse(&vm.path("disk.img"), vm.config.disk_bytes())?;
   vz::mac_platform(vm, ipsw)?;
   eprintln!("installing macOS on {} (about 10 minutes)", vm.name);
@@ -1346,6 +1399,27 @@ mod tests {
     assert!(NETWORK_CONFIG.contains("driver: virtio_net\n"));
     assert!(NETWORK_CONFIG.contains("dhcp-identifier: mac\n"));
     assert!(!NETWORK_CONFIG.contains('\t'));
+  }
+
+  #[test]
+  fn numbers() {
+    let (cpus, memory) = limits(Os::Linux);
+    let fit = |n, gib| {
+      let c =
+        Config { system: "ubuntu-24.04".into(), cpus: n, memory: gib, disk: 32, screen: None };
+      fits(&c, &cpus, &memory).map_err(|e| e.to_string())
+    };
+
+    assert_eq!(fit(4, 4), Ok(()));
+    assert_eq!(fit(4, 0), Err("--memory 0: ubuntu-24.04 needs 1 GiB at least".into()));
+    assert_eq!(fit(0, 4), Err("--cpus 0: ubuntu-24.04 needs 1 at least".into()));
+    let most = NSProcessInfo::processInfo().physicalMemory() / vm::GIB;
+    assert!(fit(4, most as u32).is_ok());
+    let err = format!("--memory {}: {most} GiB at most on this Mac", most + 1);
+    assert_eq!(fit(4, most as u32 + 1), Err(err));
+    assert!(fit(64, 4).unwrap_err().ends_with(" at most on this Mac"));
+    assert_eq!(*cpus.end(), NSProcessInfo::processInfo().processorCount() as u64);
+    assert_eq!(limits(Os::Windows).0, 1..=*cpus.end());
   }
 
   #[test]
