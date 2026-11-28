@@ -17,7 +17,7 @@ VMs:
                           22.3's desktop, built at its first create), ubuntu-26.04-gnome and
                           ubuntu-26.04-kde (on Wayland), ubuntu-22.04, debian-13, fedora-45,
                           windows-11 (needs brew install qemu swtpm wimlib)
-  start <vm>              start in the background, wait for the desktop
+  start <vm>              start in the background, wait for the desktop, unlocked
   stop <vm> [--force]     shut down; --force stops at once
   list                    the VMs, their systems and states
   delete <vm>             stop and remove
