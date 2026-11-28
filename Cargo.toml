@@ -6,6 +6,10 @@ description = "Test desktop apps on macOS, Linux and Windows VMs on Apple silico
 authors = ["vladkens"]
 license = "MIT"
 repository = "https://github.com/vladkens/trivm"
+readme = "readme.md"
+include = ["/src/**/*.rs", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/readme.md"]
+keywords = ["virtual-machine", "macos", "testing", "agents", "qemu"]
+categories = ["virtualization", "development-tools::testing", "command-line-utilities"]
 
 [dependencies]
 block2 = "0.6.2"

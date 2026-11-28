@@ -18,7 +18,7 @@ test:
 
 build:
 	cargo build $(CARGO_FLAGS)
-	ls -lh target/release/$(shell basename $(CURDIR))
+	ls -lh target/release/trivm
 
 update:
 	cargo upgrade -i
