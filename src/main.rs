@@ -24,10 +24,12 @@ mod vm;
 mod vz;
 mod windows;
 
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::{env, fs, io, thread};
 
@@ -401,7 +403,9 @@ pub fn stop(vm: &Vm, force: bool) -> io::Result<()> {
   if !force {
     let cmd = match vm.config.os() {
       Os::Macos => "sudo -n shutdown -h now",
-      Os::Linux => "sudo -n systemctl poweroff",
+      // Past the desktop's inhibitors: GNOME's session blocks a shutdown while an app has unsaved
+      // work, and systemd refuses it then.
+      Os::Linux => "sudo -n systemctl poweroff -i",
       Os::Windows => "shutdown /s /t 0",
     };
 
@@ -410,13 +414,24 @@ pub fn stop(vm: &Vm, force: bool) -> io::Result<()> {
     let mut child = None;
     if up {
       let mut ssh = ssh::ssh(vm)?;
-      ssh.args(["--", cmd]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-      child = ssh.spawn().ok();
+      ssh.args(["--", cmd]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+      // Its error read as it comes, so a full pipe doesn't hold ssh up.
+      child = ssh.spawn().ok().map(|mut x| {
+        let err = x.stderr.take().map(|mut e| {
+          thread::spawn(move || {
+            let mut text = String::new();
+            let _ = e.read_to_string(&mut text);
+            text
+          })
+        });
+        (x, err)
+      });
     }
 
-    // The power button for a guest whose SSH doesn't answer, and for Windows, whose forwarded
-    // port answers before its SSH does. macOS asks first; a VM process busy answers late.
-    if !up || vm.config.os() == Os::Windows {
+    // The power button for a guest whose SSH doesn't answer or whose command failed, and for
+    // Windows, whose forwarded port answers before its SSH does. macOS asks first; a VM process
+    // busy answers late.
+    let button = || {
       let _ = match vm.config.os() {
         Os::Windows => ask(vm, "stop", ""),
         _ => vz::ask_within(vm, "stop", "", Duration::from_secs(5)),
@@ -425,10 +440,37 @@ pub fn stop(vm: &Vm, force: bool) -> io::Result<()> {
       if vm.config.os() == Os::Macos {
         let _ = shut_down(vm);
       }
+    };
+
+    let mut pressed = !up || vm.config.os() == Os::Windows;
+    if pressed {
+      button();
     }
 
-    let down = gone(120);
-    if let Some(mut x) = child {
+    // systemd gives each service 90 s to end: Cinnamon's took that long.
+    let (t, mut said) = (Instant::now(), false);
+    let down = loop {
+      if gone(1) {
+        break true;
+      }
+
+      if !pressed && let Some((status, err)) = child.as_mut().and_then(failed) {
+        eprintln!("{}: {cmd} failed ({status}): {err}; pressing its power button", vm.name);
+        button();
+        pressed = true;
+      }
+
+      match t.elapsed().as_secs() {
+        120.. => break false,
+        20.. if !said => {
+          eprintln!("waiting for {} to shut down, stopped at once after 2 minutes", vm.name);
+          said = true;
+        }
+        _ => {}
+      }
+    };
+
+    if let Some((mut x, _)) = child {
       let _ = x.kill();
       let _ = x.wait();
     }
@@ -436,6 +478,8 @@ pub fn stop(vm: &Vm, force: bool) -> io::Result<()> {
     if down {
       return Ok(());
     }
+
+    eprintln!("{} didn't shut down in 2 minutes; stopping it at once", vm.name);
   }
 
   // A VM process busy with a long request answers late; SIGKILL follows anyway.
@@ -452,6 +496,18 @@ pub fn stop(vm: &Vm, force: bool) -> io::Result<()> {
   }
 
   Ok(())
+}
+
+/// The status and error of a shutdown command that failed, once it has; not ssh's own 255, as the
+/// guest going down may close the connection under it.
+fn failed((child, err): &mut (Child, Option<JoinHandle<String>>)) -> Option<(ExitStatus, String)> {
+  let status = child.try_wait().ok()??;
+  if status.success() || status.code() == Some(255) {
+    return None;
+  }
+
+  let err = err.take()?.join().unwrap_or_default();
+  Some((status, err.trim().to_string()))
 }
 
 /// Answers macOS's question at its power button, which VZ has no API for: Shut Down, read with
