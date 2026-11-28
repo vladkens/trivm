@@ -292,10 +292,7 @@ impl Vm {
   /// nothing opens it until `commit` writes its config.
   pub fn claim(&self) -> io::Result<fs::File> {
     let name = &self.name;
-    if !valid(name) {
-      return Err(bad(format!("not a VM name: {name}")));
-    }
-
+    named(name)?;
     socket_fits(&self.state_dir)?;
     if self.conf.exists() {
       return Err(taken(name));
@@ -521,6 +518,9 @@ pub fn gone(res: io::Result<()>) -> io::Result<()> {
   }
 }
 
+/// What `valid` takes, said when it doesn't.
+const NAMES: &str = "letters, digits, '-', '_' and '.', not first '-' or '.'";
+
 /// trivm's own files beside the VMs' folders in data: the SSH key and its lock.
 const OWN: &[&str] = &["id_ed25519", "id_ed25519.pub", "id_ed25519.lock"];
 
@@ -528,8 +528,21 @@ const OWN: &[&str] = &["id_ed25519", "id_ed25519.pub", "id_ed25519.lock"];
 /// (APFS ignores it), nor a flag to the commands trivm runs with it (`_run <vm>`).
 fn valid(name: &str) -> bool {
   let chars = name.chars().all(|x| x.is_ascii_alphanumeric() || "-_.".contains(x));
-  let own = OWN.iter().any(|x| x.eq_ignore_ascii_case(name));
-  chars && !name.is_empty() && !name.starts_with(['.', '-']) && !own
+  chars && !name.is_empty() && !name.starts_with(['.', '-']) && !own(name)
+}
+
+fn own(name: &str) -> bool {
+  OWN.iter().any(|x| x.eq_ignore_ascii_case(name))
+}
+
+/// Refuses what isn't a new VM's name, saying what is.
+pub fn named(name: &str) -> io::Result<()> {
+  if valid(name) {
+    return Ok(());
+  }
+
+  let why = if own(name) { "taken by trivm's SSH key" } else { NAMES };
+  Err(bad(format!("not a VM name: {name}; {why}")))
 }
 
 /// Checks that the VM's `ctl.sock` in its state folder fits a Unix socket's path, which macOS caps
@@ -775,6 +788,10 @@ pub mod tests {
     assert_eq!(fs::read_to_string(&vm.conf).unwrap(), config.text());
     assert_eq!(vm.commit().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(at("a").claim().unwrap_err().to_string(), "a exists; trivm delete a first");
+    let err = at("a b").claim().unwrap_err().to_string();
+    assert_eq!(err, "not a VM name: a b; letters, digits, '-', '_' and '.', not first '-' or '.'");
+    let err = at("ID_ED25519").claim().unwrap_err().to_string();
+    assert_eq!(err, "not a VM name: ID_ED25519; taken by trivm's SSH key");
 
     // Let go and set up: read back as saved.
     drop(hold);

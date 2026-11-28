@@ -104,7 +104,7 @@ impl Display {
   /// The screen as a bitmap, scaled by `k`, opaque: Linux's framebuffer is XRGB, its unused byte
   /// zero, which an image reads as alpha.
   fn image(&self, k: f64) -> io::Result<Retained<NSBitmapImageRep>> {
-    let surface = surface(&self.view).ok_or_else(|| bad("the screen has no frame yet"))?;
+    let surface = surface(&self.view).ok_or_else(|| later("the screen has no frame yet"))?;
     let t = CGAffineTransform { a: k, b: 0.0, c: 0.0, d: k, tx: 0.0, ty: 0.0 };
     // SAFETY: the surface is an IOSurface (checked by `surface`), kept alive by the layer.
     let image = unsafe {
@@ -123,8 +123,9 @@ impl Display {
     let none = NSDictionary::new();
     // SAFETY: no properties, which the method takes as a dictionary of property keys to objects.
     let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &none) };
-    let png = png.ok_or_else(|| bad("the shot can't be written as PNG"))?;
-    fs::write(path, png.to_vec())?;
+    let png = png.ok_or_else(|| later("the shot can't be written as PNG"))?;
+    let written = fs::write(path, png.to_vec());
+    written.map_err(|e| bad(format!("{}: can't be written: {e}", path.display())))?;
     Ok((rep.pixelsWide(), rep.pixelsHigh()))
   }
 
@@ -354,6 +355,11 @@ fn surface(view: &NSView) -> Option<Retained<AnyObject>> {
   }
 
   view.subviews().iter().find_map(|x| surface(&x))
+}
+
+/// A shot's failure that a moment may get past: `shot` tries again.
+fn later(msg: &str) -> io::Error {
+  io::Error::new(io::ErrorKind::WouldBlock, msg)
 }
 
 // MARK: Keys

@@ -2,8 +2,9 @@
 //! The command line: trivm's commands and their arguments, parsed by hand, and the help.
 
 use std::io;
+use std::path::Path;
 
-use crate::bad;
+use crate::{bad, ssh};
 
 pub const HELP: &str = "\
 trivm: macOS, Linux and Windows VMs on Apple silicon for coding agents to test apps in.
@@ -289,7 +290,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> io::Result<Cmd> {
       }
     }
     "start" | "stop" | "delete" | "open" | "ssh" | "ip" | "_run" | "_mic" => {
-      want(1, "<vm>")?;
+      want(1, if cmd == "stop" { "<vm> [--force]" } else { "<vm>" })?;
       let vm = pos[0].clone();
       match cmd.as_str() {
         "start" => Cmd::Start { vm },
@@ -326,18 +327,36 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> io::Result<Cmd> {
     }
     "cp" => {
       want(2, "<src> <dst>")?;
+      if !pos.iter().any(|x| ssh::vm_path(x).is_some()) {
+        return Err(bad("cp: neither side is a VM's; name one as <vm>:<path>"));
+      }
+
       Cmd::Cp { src: pos[0].clone(), dst: pos[1].clone() }
     }
     "shot" => match pos.len() {
-      1 | 2 => Cmd::Shot { vm: pos[0].clone(), file: pos.get(1).cloned(), full: flag("--full") },
+      1 | 2 => {
+        let file = pos.get(1).cloned();
+        let png =
+          |x: &String| Path::new(x).extension().is_some_and(|x| x.eq_ignore_ascii_case("png"));
+        if file.as_ref().is_some_and(|x| !png(x)) {
+          return Err(bad("shot: a shot is a PNG; name its file .png"));
+        }
+
+        Cmd::Shot { vm: pos[0].clone(), file, full: flag("--full") }
+      }
       _ => return Err(bad("usage: trivm shot <vm> [file] [--full]")),
     },
 
     "click" if value("--name").is_some() => {
       want(1, "<vm> --name <text> [--app <name>] [--right] [--double]")?;
+      let name = value("--name").unwrap_or_default();
+      if name.trim().is_empty() {
+        return Err(bad("--name: an empty name"));
+      }
+
       Cmd::ClickName {
         vm: pos[0].clone(),
-        name: value("--name").unwrap_or_default(),
+        name,
         app: value("--app"),
         right: flag("--right"),
         double: flag("--double"),
@@ -502,10 +521,23 @@ mod tests {
 
     assert!(args("click a 1 2 --name x").is_err());
     assert!(args("click a --name").is_err());
+    let click = |name: &str| parse(["click", "a", "--name", name].map(String::from));
+    assert_eq!(click("").unwrap_err().to_string(), "--name: an empty name");
+    assert!(click(" ").is_err() && click(" x").is_ok());
     assert!(args("ui").is_err());
     assert!(args("ui a --app").is_err());
     assert!(args("start a --what").is_err());
     assert!(args("frobnicate").is_err());
+
+    assert_eq!(args("stop").unwrap_err().to_string(), "usage: trivm stop <vm> [--force]");
+    assert_eq!(args("start").unwrap_err().to_string(), "usage: trivm start <vm>");
+
+    // A shot is a PNG, its file named so; a copy needs a VM on one side.
+    assert!(args("shot a x.jpg").is_err() && args("shot a x").is_err());
+    assert!(args("shot a x.PNG").is_ok());
+    let err = "cp: neither side is a VM's; name one as <vm>:<path>";
+    assert_eq!(args("cp a b").unwrap_err().to_string(), err);
+    assert!(args("cp ./a:b /c:d").is_err() && args("cp a b:").is_ok());
   }
 
   #[test]
