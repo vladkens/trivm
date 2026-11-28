@@ -15,8 +15,9 @@ VMs:
          [--screen <w>x<h>[@<scale>]]
                           install a system unattended and start it; systems: macos-27,
                           macos-26, macos-15, ubuntu-24.04, ubuntu-24.04-cinnamon (Linux Mint
-                          22.3's desktop, built at its first create), ubuntu-22.04, debian-13,
-                          fedora-45, windows-11 (needs brew install qemu swtpm wimlib).
+                          22.3's desktop, built at its first create), ubuntu-26.04-gnome and
+                          ubuntu-26.04-kde (on Wayland), ubuntu-22.04, debian-13, fedora-45,
+                          windows-11 (needs brew install qemu swtpm wimlib).
                           --screen: its size in points, a shot's pixels, at 1 or 2 pixels each
                           on macOS, 1 on Linux and Windows; 1600x900@2 on macOS and 1920x1080
                           on the others when left out
@@ -45,7 +46,8 @@ Commands and files, through SSH:
                           are passed as they are; on Windows PowerShell 5.1, which drops a
                           program's empty arguments and the double quotes in them. In it,
                           `desktop <program> [args]` starts a program on the guest's desktop;
-                          on macOS launchd starts it, so it has its own grants, not sshd's
+                          on macOS launchd starts it, so it has its own grants, not sshd's; on
+                          Linux the user's systemd, so it is a Wayland app on Wayland
   ssh <vm>                an interactive shell
   cp <src> <dst>          copy files, `<vm>:<path>` on either side, folders too
   ip <vm>                 the guest's address
@@ -69,7 +71,7 @@ never from the Mac's microphone:
 
 The desktop's elements, read by agent-desktop, which trivm puts in the guest at the first use
 (on macOS with its Accessibility grant, which needs SIP off; on Windows with Microsoft's Visual
-C++ runtime; not on ubuntu-22.04):
+C++ runtime; on Wayland with the windows' places from GNOME Shell or KWin; not on ubuntu-22.04):
   ui <vm> [--app <name>]  the visible windows, all apps' or one's (its name in any case, .exe
                           optional on Windows), and macOS's menu bar, with their elements, a line
                           each: role, \"name\", = \"value\", [states] and frame (x,y wxh in a

@@ -54,8 +54,10 @@ what trivm does, so the two aren't mixed up:
   and loginwindow's mark of a locked screen deleted with a restart, as it would lock it again at
   each boot (`system.rs`); agent-desktop as a launchd job for its grant, and on Windows as a
   scheduled task in the desktop's session, a window raised by minimizing and restoring it, a popup
-  uncovered by minimizing the windows in front of it (`ui.rs`); `desktop`'s launchd job on macOS
-  (`ssh.rs`); `LabConfig`'s skipped checks and `desktop`'s scheduled task (`windows.rs`).
+  uncovered by minimizing the windows in front of it; on Wayland the windows' places from trivm's
+  GNOME Shell extension (which the seed in `system.rs` puts in) or a KWin script read back from
+  the journal, and GTK 4's frames from agent-desktop's refmaps (`ui.rs`); `desktop`'s launchd job
+  on macOS (`ssh.rs`); `LabConfig`'s skipped checks and `desktop`'s scheduled task (`windows.rs`).
 - A hack goes with the last system that needs it: macOS 27 makes its user itself, so `apfs.rs`
   goes with 15 and 26. Keep this list current in the commit that adds or removes one.
 
