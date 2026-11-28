@@ -183,7 +183,7 @@ console.info(MARK + JSON.stringify(workspace.stackingOrder.slice().reverse().map
     pid: w.pid,
     title: w.caption,
     frame: rect(w.frameGeometry),
-    client: rect(w.clientGeometry),
+    client: rect(w.bufferGeometry),
     popup: w.popupWindow,
     shown: !w.minimized && !w.hidden && here(w),
     focused: w === workspace.activeWindow,
@@ -506,8 +506,8 @@ struct Shown {
   title: String,
   /// Its frame on the screen: the compositor's title bar and borders in, a shadow out.
   frame: [f64; 4],
-  /// Where its own coordinates are: inside the compositor's title bar and borders, the toolkit's
-  /// own (GTK's) in.
+  /// Where its own coordinates start: its surface, inside the compositor's title bar and borders,
+  /// a shadow the toolkit draws (GTK's) in.
   client: [f64; 4],
   /// A menu, a combo box's list, a tooltip.
   popup: bool,
@@ -595,7 +595,10 @@ fn matched<'a>(w: &Json, screen: &'a [Shown]) -> Option<(usize, &'a Shown)> {
   let size = frame(w.get("bounds")).map(|[_, _, w, h]| (w, h));
   let near = |a: f64, b: f64| (a - b).abs() < 1.0;
   let titled = |s: &Shown| s.title.trim() == title;
-  let sized = |s: &Shown| size.is_some_and(|(w, h)| near(w, s.client[2]) && near(h, s.client[3]));
+  let sized = |s: &Shown| {
+    let fits = |r: [f64; 4]| size.is_some_and(|(w, h)| near(w, r[2]) && near(h, r[3]));
+    fits(s.client) || fits(s.frame)
+  };
   let tiers: [&dyn Fn(&Shown) -> bool; 4] =
     [&|s| titled(s) && sized(s), &titled, &sized, &|_| true];
 

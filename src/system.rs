@@ -815,10 +815,10 @@ const T = Meta.WindowType;
 const POPUPS = [T.MENU, T.DROPDOWN_MENU, T.POPUP_MENU, T.COMBO, T.TOOLTIP];
 const rect = r => [r.x, r.y, r.width, r.height];
 
-// Where a window's own coordinates are: a Wayland toolkit's start at the frame, which its title
-// bar is in; an X11 client's inside Mutter's title bar, or its shadow.
+// Where a window's own coordinates start: a Wayland toolkit's at its surface, its own shadow in;
+// an X11 client's inside Mutter's title bar, or at its shadow.
 const client = w => w.get_client_type() === Meta.WindowClientType.WAYLAND
-    ? w.get_frame_rect() : w.frame_rect_to_client_rect(w.get_frame_rect());
+    ? w.get_buffer_rect() : w.frame_rect_to_client_rect(w.get_frame_rect());
 
 export default class Trivm extends Extension {
     enable() {
