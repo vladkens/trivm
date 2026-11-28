@@ -20,7 +20,7 @@ VMs:
                           --screen: its size in points, a shot's pixels, at 1 or 2 pixels each
                           on macOS, 1 on Linux and Windows; 1600x900@2 on macOS and 1920x1080
                           on the others when left out
-  start <vm>              start in the background, wait for the desktop
+  start <vm>              start in the background, wait for the desktop, unlocked
   stop <vm> [--force]     shut down; --force stops at once
   list                    the VMs, their systems and states
   delete <vm>             stop and remove
