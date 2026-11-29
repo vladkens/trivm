@@ -1410,13 +1410,14 @@ mod tests {
       fits(&c, &cpus, &memory).map_err(|e| e.to_string())
     };
 
-    assert_eq!(fit(4, 4), Ok(()));
-    assert_eq!(fit(4, 0), Err("--memory 0: ubuntu-24.04 needs 1 GiB at least".into()));
+    // 1 CPU where memory is tested: GitHub's macOS runner has 3 cores.
+    assert_eq!(fit(1, 4), Ok(()));
+    assert_eq!(fit(1, 0), Err("--memory 0: ubuntu-24.04 needs 1 GiB at least".into()));
     assert_eq!(fit(0, 4), Err("--cpus 0: ubuntu-24.04 needs 1 at least".into()));
     let most = NSProcessInfo::processInfo().physicalMemory() / vm::GIB;
-    assert!(fit(4, most as u32).is_ok());
+    assert!(fit(1, most as u32).is_ok());
     let err = format!("--memory {}: {most} GiB at most on this Mac", most + 1);
-    assert_eq!(fit(4, most as u32 + 1), Err(err));
+    assert_eq!(fit(1, most as u32 + 1), Err(err));
     assert!(fit(64, 4).unwrap_err().ends_with(" at most on this Mac"));
     assert_eq!(*cpus.end(), NSProcessInfo::processInfo().processorCount() as u64);
     assert_eq!(limits(Os::Windows).0, 1..=*cpus.end());
