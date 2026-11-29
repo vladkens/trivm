@@ -484,7 +484,8 @@ fn quit(dir: &Path, code: i32, why: &str) -> ! {
 // MARK: Requests
 
 /// A request is its first line and, for `type` and `shot`, the text after it (the text, the
-/// shot's path); the reply is `ok [info]` or `err <message>`.
+/// shot's path); the reply is `ok [info]` or `err <message>`. `key <keys> down` and `up` leave
+/// the keys down or let them go: the display keeps the modifiers held between requests.
 fn reply(mut conn: UnixStream) {
   // Requests are served one at a time: one that never ends mustn't hold up the rest.
   let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
@@ -550,7 +551,9 @@ fn handle(req: &str) -> io::Result<String> {
       display::pointer(num(x)?, num(y)?, Some(button == "right"), clicks, &act)
     }
     ["type"] => display::typing(body, &act),
-    ["key", keys] => display::keys(keys, &act),
+    ["key", keys] => display::keys(keys, None, &act),
+    ["key", keys, "down"] => display::keys(keys, Some(true), &act),
+    ["key", keys, "up"] => display::keys(keys, Some(false), &act),
     ["open"] => main(|s, mtm| s.display.open(mtm).map(|_| String::new())),
     ["lit"] => main(|s, _| s.display.lit().map(|x| format!("{x:.2}"))),
     _ => Err(bad(format!("unknown request: {head}"))),

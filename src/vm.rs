@@ -9,6 +9,12 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::{env, fmt, fs, process};
 
+use objc2::msg_send;
+use objc2_foundation::{
+  NSString, NSURL, NSURLResourceKey, NSURLVolumeAvailableCapacityForImportantUsageKey,
+  NSURLVolumeAvailableCapacityKey,
+};
+
 use crate::bad;
 
 /// The guest's user and password, the same in every VM.
@@ -646,6 +652,34 @@ fn parse_mac(x: &str) -> Option<[u8; 6]> {
 pub fn size(path: &Path) -> String {
   let bytes = fs::metadata(path).map(|x| x.blocks() * 512).unwrap_or(0);
   format!("{:.1}G", bytes as f64 / GIB as f64)
+}
+
+/// The bytes free on the disk that holds `path` for what a person asked for, as Finder counts
+/// them: with what macOS purges when it needs room (local Time Machine snapshots, caches), which
+/// statfs leaves out; else the bytes free now, on a volume that can't say.
+pub fn free(path: &Path) -> io::Result<u64> {
+  let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+  let ask = |key: &NSURLResourceKey| -> io::Result<Option<i64>> {
+    let mut value = None;
+    // SAFETY: both keys' values are NSNumbers.
+    unsafe { url.getResourceValue_forKey_error(&mut value, key) }
+      .map_err(|e| bad(format!("{}: {}", path.display(), e.localizedDescription())))?;
+    Ok(value.map(|x| unsafe { msg_send![&*x, longLongValue] }))
+  };
+
+  // SAFETY: Foundation's constant keys.
+  let (important, now) =
+    unsafe { (NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeAvailableCapacityKey) };
+
+  match ask(important)?.filter(|x| *x > 0) {
+    Some(x) => Ok(x as u64),
+    None => Ok(ask(now)?.unwrap_or(0).max(0) as u64),
+  }
+}
+
+/// Bytes as gigabytes, as Finder counts them: `25.6 GB`.
+pub fn gb(bytes: u64) -> String {
+  format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
 #[cfg(test)]

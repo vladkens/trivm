@@ -48,7 +48,10 @@ Commands and files, through SSH:
                           program's empty arguments and the double quotes in them. In it,
                           `desktop <program> [args]` starts a program on the guest's desktop;
                           on macOS launchd starts it, so it has its own grants, not sshd's; on
-                          Linux the user's systemd, so it is a Wayland app on Wayland
+                          Linux the user's systemd, so it is a Wayland app on Wayland. It returns
+                          once the program runs, before its window is up (`ui --wait` waits).
+                          On macOS and Linux its output goes to ~/desktop-logs/<file>.log in the
+                          guest, <file> the program's file name: wavo-app.log, Wavo.app.log
   ssh <vm>                an interactive shell
   cp <src> <dst>          copy files, `<vm>:<path>` on either side, folders too
   ip <vm>                 the guest's address
@@ -61,7 +64,11 @@ The screen, from the host:
                           click at a point in the shot's pixels
   move <vm> <x> <y>       move the pointer there
   type <vm> <text>        type text (US layout)
-  key <vm> <keys>         press keys together, e.g. enter, cmd+space, ctrl+alt+t
+  key <vm> <keys> [--down|--up]
+                          press keys together, e.g. enter, cmd+space, ctrl+alt+t; --down
+                          presses them and leaves them down, as for a hold-to-talk hotkey while
+                          `mic` plays, until --up lets them go, a minute at most; a --down lets
+                          the keys of the last one go first
 
 A microphone, the guest's default input, which trivm puts in the guest at the first use
 (BlackHole on macOS, where an app records with `os grant`'s microphone), fed from the host,
@@ -73,13 +80,17 @@ never from the Mac's microphone:
 The desktop's elements, read by agent-desktop, which trivm puts in the guest at the first use
 (on macOS with its Accessibility grant, which needs SIP off; on Windows with Microsoft's Visual
 C++ runtime; on Wayland with the windows' places from GNOME Shell or KWin; not on ubuntu-22.04):
-  ui <vm> [--app <name>]  the visible windows, all apps' or one's (its name in any case, .exe
+  ui <vm> [--app <name>] [--wait <secs>]
+                          the visible windows, all apps' or one's (its name in any case, .exe
                           optional on Windows), and macOS's menu bar, with their elements, a line
                           each: role, \"name\", = \"value\", [states] and frame (x,y wxh in a
-                          shot's pixels)
-  click <vm> --name <text> [--app <name>] [--right] [--double]
+                          shot's pixels); on Linux the tray's icons too, their menus' items under
+                          them, with no frame; --wait: until the app has a window (any app
+                          without --app), up to secs, as `desktop` returns before it has one
+  click <vm> --name <text> [--app <name>] [--right] [--double] [--wait <secs>]
                           click the element of that name, else of it in any case, else the one
-                          whose name holds it, its window raised first
+                          whose name holds it, its window raised first, a tray menu's item
+                          through D-Bus, its menu closed; --wait: until there is one, up to secs
 
 The guest's user is `user`, password `1234`, sudo without one (an administrator on Windows).
 Files, by the XDG Base Directory spec: each VM's settings in ~/.config/trivm/<vm>.conf
@@ -156,6 +167,8 @@ pub enum Cmd {
   Key {
     vm: String,
     keys: String,
+    /// `--down`, or `--up` as false: the keys only pressed, or only let go.
+    hold: Option<bool>,
   },
   Mic {
     vm: String,
@@ -164,6 +177,8 @@ pub enum Cmd {
   Ui {
     vm: String,
     app: Option<String>,
+    /// Seconds to wait for a window.
+    wait: Option<u32>,
   },
   ClickName {
     vm: String,
@@ -171,6 +186,8 @@ pub enum Cmd {
     app: Option<String>,
     right: bool,
     double: bool,
+    /// Seconds to wait for the element.
+    wait: Option<u32>,
   },
   Clone {
     vm: String,
@@ -201,6 +218,11 @@ pub enum Cmd {
   /// The process beside a Windows VM's QEMU that feeds its microphone, started with QEMU.
   Listen {
     vm: String,
+  },
+  /// The process that lets the keys of `key --down` go after a minute, the hold's end time its id.
+  Unhold {
+    vm: String,
+    at: u128,
   },
 }
 
@@ -242,13 +264,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> io::Result<Cmd> {
     match x.as_str() {
       // `type` takes any text, dashes included.
       _ if cmd == "type" => pos.push(x),
-      "--name" | "--app" | "--cpus" | "--memory" | "--disk" | "--screen" => {
+      "--name" | "--app" | "--cpus" | "--memory" | "--disk" | "--screen" | "--wait" => {
         let value = it.next().ok_or_else(|| bad(format!("{x}: no value given")))?;
         flags.push((x, Some(value)));
       }
-      "--force" | "--right" | "--double" | "--full" | "--recovery" | "-h" | "--help" => {
-        flags.push((x, None))
-      }
+      "--force" | "--right" | "--double" | "--full" | "--recovery" | "--down" | "--up" | "-h"
+      | "--help" => flags.push((x, None)),
       _ if x.starts_with("--") => return Err(bad(format!("unknown flag {x}"))),
       _ => pos.push(x),
     }
@@ -348,7 +369,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> io::Result<Cmd> {
     },
 
     "click" if value("--name").is_some() => {
-      want(1, "<vm> --name <text> [--app <name>] [--right] [--double]")?;
+      want(1, "<vm> --name <text> [--app <name>] [--right] [--double] [--wait <secs>]")?;
       let name = value("--name").unwrap_or_default();
       if name.trim().is_empty() {
         return Err(bad("--name: an empty name"));
@@ -360,6 +381,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> io::Result<Cmd> {
         app: value("--app"),
         right: flag("--right"),
         double: flag("--double"),
+        wait: number("--wait")?,
       }
     }
     "click" => {
@@ -377,16 +399,26 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> io::Result<Cmd> {
       Cmd::Type { vm: pos[0].clone(), text: pos[1].clone() }
     }
     "key" => {
-      want(2, "<vm> <keys>")?;
-      Cmd::Key { vm: pos[0].clone(), keys: pos[1].clone() }
+      want(2, "<vm> <keys> [--down|--up]")?;
+      let hold = match (flag("--down"), flag("--up")) {
+        (true, true) => return Err(bad("key: --down or --up, not both")),
+        (down, up) => (down || up).then_some(down),
+      };
+
+      Cmd::Key { vm: pos[0].clone(), keys: pos[1].clone(), hold }
+    }
+    "_keys" => {
+      want(2, "<vm> <at>")?;
+      let at = pos[1].parse().map_err(|_| bad(format!("not a time: {}", pos[1])))?;
+      Cmd::Unhold { vm: pos[0].clone(), at }
     }
     "mic" => match pos.len() {
       1 | 2 => Cmd::Mic { vm: pos[0].clone(), file: pos.get(1).cloned() },
       _ => return Err(bad("usage: trivm mic <vm> [file]")),
     },
     "ui" => {
-      want(1, "<vm> [--app <name>]")?;
-      Cmd::Ui { vm: pos[0].clone(), app: value("--app") }
+      want(1, "<vm> [--app <name>] [--wait <secs>]")?;
+      Cmd::Ui { vm: pos[0].clone(), app: value("--app"), wait: number("--wait")? }
     }
     _ => return Err(bad(format!("unknown command {cmd}; see trivm help"))),
   };
@@ -439,10 +471,10 @@ mod tests {
     );
     assert!(args("mic a b c").is_err());
 
-    assert_eq!(args("ui a").unwrap(), Cmd::Ui { vm: "a".into(), app: None });
+    assert_eq!(args("ui a").unwrap(), Cmd::Ui { vm: "a".into(), app: None, wait: None });
     assert_eq!(
-      args("ui a --app Wavo").unwrap(),
-      Cmd::Ui { vm: "a".into(), app: Some("Wavo".into()) }
+      args("ui a --app Wavo --wait 20").unwrap(),
+      Cmd::Ui { vm: "a".into(), app: Some("Wavo".into()), wait: Some(20) }
     );
     assert_eq!(
       args("click a --name Models --double").unwrap(),
@@ -451,17 +483,19 @@ mod tests {
         name: "Models".into(),
         app: None,
         right: false,
-        double: true
+        double: true,
+        wait: None,
       }
     );
     assert_eq!(
-      args("click a --app Wavo --name General").unwrap(),
+      args("click a --app Wavo --name General --wait 5").unwrap(),
       Cmd::ClickName {
         vm: "a".into(),
         name: "General".into(),
         app: Some("Wavo".into()),
         right: false,
-        double: false
+        double: false,
+        wait: Some(5),
       }
     );
 
@@ -484,6 +518,16 @@ mod tests {
     assert_eq!(args("_run a").unwrap(), Cmd::Serve { vm: "a".into(), recovery: false });
     assert_eq!(args("_run a --recovery").unwrap(), Cmd::Serve { vm: "a".into(), recovery: true });
     assert_eq!(args("_mic a").unwrap(), Cmd::Listen { vm: "a".into() });
+
+    let key = |keys: &str, hold| Cmd::Key { vm: "a".into(), keys: keys.into(), hold };
+    assert_eq!(args("key a ctrl+c").unwrap(), key("ctrl+c", None));
+    assert_eq!(args("key a ctrl+alt+space --down").unwrap(), key("ctrl+alt+space", Some(true)));
+    assert_eq!(args("key a --up ctrl+alt+space").unwrap(), key("ctrl+alt+space", Some(false)));
+    assert_eq!(
+      args("_keys a 1764000000000").unwrap(),
+      Cmd::Unhold { vm: "a".into(), at: 1764000000000 }
+    );
+
     assert_eq!(args("type a --x").unwrap(), Cmd::Type { vm: "a".into(), text: "--x".into() });
     assert_eq!(args("type a --help").unwrap(), Cmd::Type { vm: "a".into(), text: "--help".into() });
   }
@@ -524,10 +568,16 @@ mod tests {
     let click = |name: &str| parse(["click", "a", "--name", name].map(String::from));
     assert_eq!(click("").unwrap_err().to_string(), "--name: an empty name");
     assert!(click(" ").is_err() && click(" x").is_ok());
+
     assert!(args("ui").is_err());
     assert!(args("ui a --app").is_err());
+    assert!(args("ui a --wait soon").is_err());
     assert!(args("start a --what").is_err());
     assert!(args("frobnicate").is_err());
+
+    let err = args("key a x --down --up").unwrap_err().to_string();
+    assert_eq!(err, "key: --down or --up, not both");
+    assert!(args("key a --down").is_err() && args("_keys a soon").is_err());
 
     assert_eq!(args("stop").unwrap_err().to_string(), "usage: trivm stop <vm> [--force]");
     assert_eq!(args("start").unwrap_err().to_string(), "usage: trivm start <vm>");

@@ -3,13 +3,13 @@
 //! windows' accessibility trees (AX on macOS, AT-SPI on Linux, UI Automation on Windows); `ui`
 //! prints them a line an element, with its role, name and frame in a shot's pixels, and
 //! `click --name` clicks one. On Wayland the compositor says where the windows are: trivm's GNOME
-//! Shell extension, a KWin script.
+//! Shell extension, a KWin script. Linux's tray icons and their menus come from D-Bus.
 
 use std::collections::HashSet;
 use std::io::Write;
 use std::process::Stdio;
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::{fmt, fs, io, mem};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{fmt, fs, io, mem, thread};
 
 use crate::system::Desktop;
 use crate::vm::{Os, Vm};
@@ -156,6 +156,33 @@ done
 printf ']'
 "#;
 
+/// Prints the tray's icons, the StatusNotifierItems Xfce's and KDE's panels, Cinnamon and GNOME's
+/// AppIndicator extension show, as a JSON array: each one's service, menu, process name, title and
+/// its DBusMenu's layout, the menu told it opens first. Names and paths have no space or quote.
+const TRAY: &str = r#"w='org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher'
+i=org.kde.StatusNotifierItem
+d='org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus'
+printf '['
+sep=
+for x in $(busctl --user get-property $w RegisteredStatusNotifierItems 2>/dev/null | cut -d' ' -f3- | tr -d '"'); do
+  case $x in
+    */*) s=${x%%/*} p=/${x#*/} ;;
+    *) s=$x p=/StatusNotifierItem ;;
+  esac
+  m=$(busctl --user get-property "$s" "$p" $i Menu 2>/dev/null | cut -d' ' -f2 | tr -d '"')
+  [ -n "$m" ] || continue
+  pid=$(busctl --user call $d GetConnectionUnixProcessID s "$s" 2>/dev/null | cut -d' ' -f2)
+  app=$(tr '\0' '\n' </proc/"$pid"/cmdline 2>/dev/null | head -n 1 | tr -d '"\\')
+  app=${app##*/}
+  busctl --user call "$s" "$m" com.canonical.dbusmenu AboutToShow i 0 >/dev/null 2>&1
+  t=$(busctl --user --json=short get-property "$s" "$p" $i Title 2>/dev/null) || t=null
+  l=$(busctl --user --json=short call "$s" "$m" com.canonical.dbusmenu GetLayout iias -- 0 -1 0) || continue
+  printf '%s{"service":"%s","menu":"%s","app":"%s","title":%s,"layout":%s}' "$sep" "$s" "$m" "$app" "$t" "$l"
+  sep=,
+done
+printf ']'
+"#;
+
 /// Runs the KWin script `$1` and prints what it logs after the mark `$2`, waiting up to 5 s for it:
 /// KWin's scripts have no output on D-Bus, and `console.info` goes to the journal.
 const KWIN: &str = r#"set -e
@@ -228,12 +255,26 @@ const A11Y: &str = "gsettings set org.gnome.desktop.interface toolkit-accessibil
 /// app's window again, under an element of this name.
 const POPUP_HOST: &str = "PopupHost";
 
-/// `ui <vm> [--app <name>]`: the visible windows, all apps' or one's, and their elements.
-pub fn ui(name: &str, app: Option<&str>) -> io::Result<()> {
+/// `ui <vm> [--app <name>]`: the visible windows, all apps' or one's, and their elements, and on
+/// Linux the tray's icons; with `wait`, once there is a window.
+pub fn ui(name: &str, app: Option<&str>, wait: Option<u32>) -> io::Result<()> {
   let vm = running(name, "ui")?;
-  let nodes = tree(&vm, &windows(&vm)?, app)?;
-  if nodes.is_empty() {
-    eprintln!("no windows on {name}'s desktop");
+  let window = |nodes: &[Node]| nodes.iter().any(|x| x.depth == 0 && x.role == "window");
+  let none = match app {
+    Some(app) => format!("no window of {app} in {name}"),
+    None => format!("no windows on {name}'s desktop"),
+  };
+
+  let nodes = until(wait, || {
+    let nodes = tree(&vm, &windows(&vm)?, app)?;
+    match !window(&nodes) && wait.is_some() {
+      true => Err(bad(&none)),
+      false => Ok(nodes),
+    }
+  })?;
+
+  if !window(&nodes) {
+    eprintln!("{none}");
   }
 
   for x in nodes {
@@ -252,10 +293,19 @@ pub fn click(
   app: Option<&str>,
   right: bool,
   double: bool,
+  wait: Option<u32>,
 ) -> io::Result<()> {
   let vm = running(name, "click --name")?;
   let desktop = desktop(&vm)?;
-  let (mut nodes, mut at, mut all) = element(&vm, text, app, None)?;
+  let (mut nodes, mut at, mut all) = until(wait, || element(&vm, text, app, None))?;
+  // A tray menu's item, with no frame, is clicked through D-Bus.
+  if nodes[at].tray {
+    if right || double {
+      return Err(bad(format!("{}: a tray menu's item takes a click", nodes[at].line())));
+    }
+
+    return choose(&vm, &nodes, at);
+  }
 
   let window = window_of(&nodes, &nodes[at]);
   let behind = match vm.config.os() {
@@ -381,6 +431,26 @@ fn on_windows(vm: &Vm, cmds: &[(&str, &str)]) -> io::Result<()> {
   }
 }
 
+/// What `f` gives, asked again every half second until it gives it, for up to `wait` seconds, or
+/// once with none: an app started on the desktop shows its window later.
+fn until<T>(wait: Option<u32>, mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+  let t = Instant::now();
+  loop {
+    let err = match f() {
+      Ok(x) => return Ok(x),
+      Err(e) => e,
+    };
+
+    match wait {
+      Some(x) if t.elapsed() >= Duration::from_secs(x.into()) => {
+        return Err(bad(format!("{err}; waited {x} s")));
+      }
+      Some(_) => thread::sleep(Duration::from_millis(500)),
+      None => return Err(err),
+    }
+  }
+}
+
 /// The windows' elements, all apps' or one's, and where the one named `text` is among them, or
 /// among the elements of the window with the id given: an error when none or more than one is.
 /// Then all the windows, front to back.
@@ -398,7 +468,13 @@ fn element(
     name = some[0].line();
   }
 
-  let at = match find(some, text)[..] {
+  // A window's element before a tray menu's item of its name, as the tray came later.
+  let mut found = find(some, text);
+  if found.iter().any(|x| !x.tray) {
+    found.retain(|x| !x.tray);
+  }
+
+  let at = match found[..] {
     [one] => nodes.iter().position(|x| std::ptr::eq(x, one)).unwrap_or(0),
     [] => return Err(bad(format!("no element named {text:?} in {name}"))),
     ref found => {
@@ -746,6 +822,10 @@ fn tree(vm: &Vm, all: &[Node], app: Option<&str>) -> io::Result<Vec<Node>> {
   }
 
   once(&mut out);
+  if vm.config.os() == Os::Linux {
+    out.extend(tray(vm, &wanted)?);
+  }
+
   if let Some(app) = app
     && out.is_empty()
   {
@@ -760,6 +840,67 @@ fn tree(vm: &Vm, all: &[Node], app: Option<&str>) -> io::Result<Vec<Node>> {
   }
 
   Ok(out)
+}
+
+/// The tray's icons of the apps wanted, each with its menu's items under it.
+fn tray(vm: &Vm, wanted: &dyn Fn(&str) -> bool) -> io::Result<Vec<Node>> {
+  let out = ssh::output(vm, &format!("sh -c {}", ssh::quote(TRAY)))?;
+  match Json::parse(&out) {
+    Some(x) => Ok(icons(&x, wanted)),
+    None => Err(bad(format!("the tray's icons in {}: {out:?}", vm.name))),
+  }
+}
+
+/// The icons `TRAY` prints, of the apps wanted, each with its menu's items under it.
+fn icons(list: &Json, wanted: &dyn Fn(&str) -> bool) -> Vec<Node> {
+  let mut nodes = Vec::new();
+  for x in list.items().iter().filter(|x| wanted(x.get("app").str())) {
+    let (app, name) = (x.get("app").str().into(), x.get("title").get("data").str().into());
+    let id = format!("{} {}", x.get("service").str(), x.get("menu").str());
+    nodes.push(Node { id, app, role: "tray".into(), name, tray: true, ..Node::default() });
+    // GetLayout's revision and the menu's root, which isn't an item.
+    items(x.get("layout").get("data").items().get(1).unwrap_or(&NULL), 1, &mut nodes);
+  }
+
+  nodes
+}
+
+/// The items under a DBusMenu item, its id, properties and children, depth first, but a hidden one
+/// and a separator; a submenu's role `menu`. A label's `_` marks its access key, `__` is one `_`.
+fn items(parent: &Json, depth: usize, out: &mut Vec<Node>) {
+  for child in parent.items().get(2).map_or(&[][..], Json::items) {
+    let [id, props, ..] = child.get("data").items() else { continue };
+    let prop = |k: &str| props.get(k).get("data");
+    if *prop("visible") == Json::Bool(false) || prop("type").str() == "separator" {
+      continue;
+    }
+
+    let name = prop("label").str().replace("__", "\0").replace('_', "").replace('\0', "_");
+    let role = if prop("children-display").str() == "submenu" { "menu" } else { "menu item" };
+    let mut states = Vec::new();
+    if *prop("enabled") == Json::Bool(false) {
+      states.push("disabled".to_string());
+    }
+
+    if prop("toggle-state").num() == Some(1.0) {
+      states.push("checked".to_string());
+    }
+
+    let id = id.num().map_or(String::new(), |x| x.to_string());
+    out.push(Node { depth, id, role: role.into(), name, states, tray: true, ..Node::default() });
+    items(child.get("data"), depth + 1, out);
+  }
+}
+
+/// Clicks an item of a tray icon's menu through D-Bus, as the menu does when it's clicked.
+fn choose(vm: &Vm, nodes: &[Node], at: usize) -> io::Result<()> {
+  let (item, icon) = (&nodes[at], window_of(nodes, &nodes[at]));
+  let (service, menu) = icon.id.split_once(' ').unwrap_or_default();
+  let (service, menu, id) = (ssh::quote(service), ssh::quote(menu), ssh::quote(&item.id));
+  let call = format!("busctl --user call {service} {menu} com.canonical.dbusmenu Event isvu");
+  ssh::output(vm, &format!("{call} -- {id} clicked i 0 0"))?;
+  eprintln!("clicked {} in the menu of {}", item.line(), icon.line());
+  Ok(())
 }
 
 /// Whether a window's app is the one named: in any case, and with `exe`, as on Windows, which
@@ -966,6 +1107,9 @@ struct Node {
   popup: bool,
   /// A window's on Wayland.
   place: Place,
+  /// A tray icon, its D-Bus service and menu its id, or an item of its menu, its id in the menu:
+  /// clicked through D-Bus, with no frame.
+  tray: bool,
 }
 
 /// Where a window on Wayland is, for its elements' frames: a toolkit there gives them in the
@@ -1053,6 +1197,10 @@ impl fmt::Display for Node {
 
     if !self.states.is_empty() {
       write!(f, " [{}]", self.states.join(" "))?;
+    }
+
+    if self.tray {
+      return Ok(());
     }
 
     let [x, y, w, h] = self.frame.map(|x| x.round() as i64);
@@ -1526,6 +1674,7 @@ mod tests {
       frame: [520.0, 100.0, 560.0, 593.0],
       popup: false,
       place: Place::default(),
+      tray: false,
     };
     assert_eq!(window.to_string(), r#"Wavo: window "a \"b\"\n" [focused] 520,100 560x593"#);
     assert!(window.covers(520.0, 100.0) && window.covers(1079.0, 692.0));
@@ -1654,6 +1803,42 @@ _NET_WM_NAME:  not found."#;
     assert!(in_menu(&nodes, &nodes[2], popup) && in_menu(&nodes, &nodes[4], popup));
     assert!(!in_menu(&nodes, &nodes[4], [640.0, 350.0, 284.0, 200.0]));
     assert!(!in_menu(&nodes, &nodes[5], popup) && !in_menu(&nodes, &nodes[0], popup));
+  }
+
+  /// Two icons as `TRAY` prints them, Wavo's menu cut, its layout as busctl gives it.
+  const TRAY_ICONS: &str = r#"[
+    {"service":"org.kde.StatusNotifierItem-7146-1","menu":"/MenuBar","app":"wavo-app","title":{"type":"s","data":"Wavo"},"layout":{"type":"u(ia{sv}av)","data":[7,[0,{"children-display":{"type":"s","data":"submenu"}},[
+      {"type":"(ia{sv}av)","data":[105,{"label":{"type":"s","data":"Wavo v0.3.0 · Ctrl+Alt+Space"},"enabled":{"type":"b","data":false}},[]]},
+      {"type":"(ia{sv}av)","data":[107,{"type":{"type":"s","data":"separator"}},[]]},
+      {"type":"(ia{sv}av)","data":[111,{"label":{"type":"s","data":"Automatic"},"children-display":{"type":"s","data":"submenu"}},[
+        {"type":"(ia{sv}av)","data":[112,{"label":{"type":"s","data":"Automatic"},"toggle-type":{"type":"s","data":"checkmark"},"toggle-state":{"type":"i","data":1}},[]]},
+        {"type":"(ia{sv}av)","data":[113,{"label":{"type":"s","data":"System Default"},"toggle-state":{"type":"i","data":0}},[]]}]]},
+      {"type":"(ia{sv}av)","data":[120,{"label":{"type":"s","data":"Hidden"},"visible":{"type":"b","data":false}},[]]},
+      {"type":"(ia{sv}av)","data":[124,{"label":{"type":"s","data":"_Quit my__app"}},[]]}]]]}},
+    {"service":":1.40","menu":"/org/ayatana/NotificationItem/nm/Menu","app":"nm-applet","title":null,"layout":{"type":"u(ia{sv}av)","data":[1,[0,{},[]]]}}
+  ]"#;
+
+  #[test]
+  fn tray_icons() {
+    let list = Json::parse(TRAY_ICONS).unwrap();
+    let lines: Vec<String> =
+      icons(&list, &|_| true).iter().map(|x| format!("{x} #{}", x.id)).collect();
+    assert_eq!(
+      lines,
+      [
+        r#"wavo-app: tray "Wavo" #org.kde.StatusNotifierItem-7146-1 /MenuBar"#,
+        r#"  menu item "Wavo v0.3.0 · Ctrl+Alt+Space" [disabled] #105"#,
+        r#"  menu "Automatic" #111"#,
+        r#"    menu item "Automatic" [checked] #112"#,
+        r#"    menu item "System Default" #113"#,
+        r#"  menu item "Quit my_app" #124"#,
+        "nm-applet: tray #:1.40 /org/ayatana/NotificationItem/nm/Menu",
+      ]
+    );
+
+    let wavo = icons(&list, &|x| same_app(x, "Wavo-App", false));
+    assert_eq!(wavo.len(), 6);
+    assert_eq!(find(&wavo, "quit").iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["124"]);
   }
 
   /// What KWin's script lists on Plasma: its panel, Konsole on X11 over Konsole on Wayland, the

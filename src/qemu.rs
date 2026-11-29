@@ -665,11 +665,12 @@ pub fn ask(vm: &Vm, req: &str, body: &str) -> io::Result<String> {
         _ => display::pointer(num(x)?, num(y)?, None, 0, &act),
       }
     }
-    ["type"] | ["key", _] => {
+    ["type"] | ["key", _] | ["key", _, "down" | "up"] => {
       let (qmp, _, _) = input(qmp, false)?;
       let act = |a: Act| qmp.borrow_mut().events(&events(&a, 0, 0)?);
       match words[..] {
-        ["key", keys] => display::keys(keys, &act),
+        ["key", keys] => display::keys(keys, None, &act),
+        ["key", keys, hold] => display::keys(keys, Some(hold == "down"), &act),
         _ => display::typing(body, &act),
       }
     }

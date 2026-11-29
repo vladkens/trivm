@@ -212,22 +212,39 @@ pub fn download(url: &str, sha256: &str) -> io::Result<PathBuf> {
   download_as(url, url.rsplit('/').next().unwrap_or(url), sha256)
 }
 
-/// `download` to the cache's file `name`: for a URL whose name stays as its file changes.
+/// `download` to the cache's file `name`: for a URL whose name stays as its file changes. What is
+/// left of it must fit, by the size the server gives; a failed download's part is kept for the
+/// next run to resume, unless what is left doesn't fit then.
 pub fn download_as(url: &str, name: &str, sha256: &str) -> io::Result<PathBuf> {
-  let path = vm::cache_dir().join(name);
-  vm::made(&vm::cache_dir())?;
-  let _lock = lock(&path)?;
+  let (dir, step) = (vm::cache_dir(), format!("downloading {name}"));
+  let path = dir.join(name);
+  vm::made(&dir).map_err(|e| ran_out(&step, &dir, None, e))?;
+  let _lock = lock(&path).map_err(|e| ran_out(&step, &dir, None, e))?;
   if path.exists() {
     return Ok(path);
   }
 
   let part = path.with_extension("part");
+  let size = length(url);
+  let left = |size: u64| size.saturating_sub(fs::metadata(&part).map_or(0, |x| x.len()));
+  if let Some(x) = size {
+    room(&dir, left(x), &step)?;
+  }
+
   eprintln!("downloading {url}");
   let mut curl = Command::new("curl");
   curl.args(["-fL", "--retry", "5", "-C", "-", "-o"]).arg(&part).arg(url);
   curl.arg(if io::stderr().is_terminal() { "--progress-bar" } else { "-sS" });
-  if !curl.status()?.success() {
-    return Err(bad(format!("downloading {url} failed; run again to resume")));
+  let status = curl.status()?;
+  if !status.success() {
+    let free = vm::free(&dir)?;
+    match size {
+      Some(x) if left(x) > free => {}
+      _ => return Err(bad(format!("downloading {url} failed; run again to resume"))),
+    }
+
+    let _ = fs::remove_file(&part);
+    return Err(no_room(&step, &dir, size));
   }
 
   if let Err(e) = check(&part, sha256) {
@@ -237,6 +254,57 @@ pub fn download_as(url: &str, name: &str, sha256: &str) -> io::Result<PathBuf> {
 
   fs::rename(&part, &path)?;
   Ok(path)
+}
+
+/// The size of the file at `url`, from the Content-Length of the server's last answer to a HEAD,
+/// after redirects; none if it gives none.
+fn length(url: &str) -> Option<u64> {
+  let out = Command::new("curl").args(["-sfIL", "--max-time", "30", url]).output().ok()?;
+  content_length(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The Content-Length of the last answer in curl's headers, not a redirect's.
+fn content_length(headers: &str) -> Option<u64> {
+  let mut size = None;
+  for line in headers.lines() {
+    if line.starts_with("HTTP/") {
+      size = None;
+    }
+
+    if let Some((k, v)) = line.split_once(':')
+      && k.eq_ignore_ascii_case("content-length")
+    {
+      size = v.trim().parse().ok();
+    }
+  }
+
+  size
+}
+
+/// Fails unless the disk of `dir` has `bytes` free for `step`.
+fn room(dir: &Path, bytes: u64, step: &str) -> io::Result<()> {
+  match bytes <= vm::free(dir)? {
+    true => Ok(()),
+    false => Err(no_room(step, dir, Some(bytes))),
+  }
+}
+
+/// `step` with no room on the disk of `dir`: what it needs, when that is known, and what is free.
+fn no_room(step: &str, dir: &Path, need: Option<u64>) -> io::Error {
+  let free = vm::free(dir).map_or("?".into(), vm::gb);
+  let dir = dir.display();
+  match need {
+    Some(x) => bad(format!("{step} needs {}; {dir} has {free} free", vm::gb(x))),
+    None => bad(format!("{step}: the disk is full; {dir} has {free} free")),
+  }
+}
+
+/// A step's error said as `no_room` when it is the disk's being full, the OS's or a program's.
+fn ran_out(step: &str, dir: &Path, need: Option<u64>, e: io::Error) -> io::Error {
+  match e.raw_os_error() == Some(28) || e.to_string().contains("No space left on device") {
+    true => no_room(step, dir, need),
+    false => e,
+  }
 }
 
 fn check(path: &Path, sha256: &str) -> io::Result<()> {
@@ -304,7 +372,8 @@ pub fn create(
 
   // Held while installing, and while a failed install goes, so the VM isn't deleted or started in
   // the middle; listed as new.
-  let hold = vm.claim()?;
+  let step = format!("making {name}");
+  let hold = vm.claim().map_err(|e| ran_out(&step, &vm::data_dir(), None, e))?;
   let made = vm.commit().and_then(|_| match sys.os {
     Os::Macos => macos(&vm, &file),
     Os::Linux => linux(&vm, sys, &file),
@@ -313,6 +382,7 @@ pub fn create(
 
   // A VM whose install failed is no use: it goes, its downloads stay.
   if let Err(e) = made {
+    let e = ran_out(&step, &vm.dir, None, e);
     let _ = vm.remove();
     return Err(e);
   }
@@ -377,7 +447,12 @@ fn macos(vm: &Vm, ipsw: &Path) -> io::Result<()> {
   sparse(&vm.path("disk.img"), vm.config.disk_bytes())?;
   vz::mac_platform(vm, ipsw)?;
   eprintln!("installing macOS on {} (about 10 minutes)", vm.name);
-  vz::install(vm, ipsw)?;
+  // VZ's error doesn't say the disk is full; what is free does.
+  let step = "installing macOS";
+  vz::install(vm, ipsw).map_err(|e| match vm::free(&vm.dir).is_ok_and(|x| x < vm::GIB) {
+    true => no_room(step, &vm.dir, None),
+    false => ran_out(step, &vm.dir, None, e),
+  })?;
   match vm.config.provisioned() {
     true => Ok(()),
     false => mac_data(vm),
@@ -646,9 +721,18 @@ fn linux(vm: &Vm, sys: &System, qcow2: &Path) -> io::Result<()> {
   let image = qcow2.with_extension("raw");
   let _lock = lock(&image)?;
   if !image.exists() {
+    let name = qcow2.file_name().unwrap_or_default().to_string_lossy();
+    let (dir, step) = (vm::cache_dir(), format!("converting {name} to a raw disk"));
+    let need = qcow2::data_size(qcow2)?;
+    room(&dir, need, &step)?;
     eprintln!("converting {} to a raw disk", qcow2.display());
-    let tmp = image.with_extension("part");
-    qcow2::to_raw(qcow2, &tmp)?;
+    // Not the download's `.part`, which the next download would resume.
+    let tmp = image.with_extension("raw.part");
+    if let Err(e) = qcow2::to_raw(qcow2, &tmp) {
+      let _ = fs::remove_file(&tmp);
+      return Err(ran_out(&step, &dir, Some(need), e));
+    }
+
     fs::rename(&tmp, &image)?;
   }
 
@@ -1131,16 +1215,35 @@ fn windows_media(sys: &System) -> io::Result<PathBuf> {
   }
 
   let esd = download(sys.url, sys.sha256)?;
+  // The media and the folder it is made of, at once: each 5.2 GB from the 4.5 GB ESD.
+  let (cache, step) = (vm::cache_dir(), "making Windows' install media");
+  let need = fs::metadata(&esd)?.len() * 5 / 2;
+  room(&cache, need, step)?;
   eprintln!("making Windows' install media from {}", esd.display());
   // A make cut short left its folder.
   let dir = iso.with_extension("part");
+  let part = iso.with_extension("part.iso");
   let _ = fs::remove_dir_all(&dir);
+  if let Err(e) = make_media(&esd, &dir, &part) {
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_file(&part);
+    return Err(ran_out(step, &cache, Some(need), e));
+  }
+
+  fs::rename(&part, &iso)?;
+  fs::remove_dir_all(&dir)?;
+  fs::remove_file(&esd)?;
+  Ok(iso)
+}
+
+/// The media's files from the ESD in `dir`, then the ISO of them, `part`.
+fn make_media(esd: &Path, dir: &Path, part: &Path) -> io::Result<()> {
   let wimlib = |cmd: &str, image: u32, to: &Path, opts: &[&str]| -> io::Result<()> {
     let mut c = Command::new("wimlib-imagex");
-    run(c.arg(cmd).arg(&esd).arg(image.to_string()).arg(to).args(opts)).map(|_| ())
+    run(c.arg(cmd).arg(esd).arg(image.to_string()).arg(to).args(opts)).map(|_| ())
   };
 
-  wimlib("apply", 1, &dir, &[])?;
+  wimlib("apply", 1, dir, &[])?;
   let boot = dir.join("sources/boot.wim");
   wimlib("export", 2, &boot, &["--compress=LZX"])?;
   wimlib("export", 3, &boot, &["--boot"])?;
@@ -1149,16 +1252,11 @@ fn windows_media(sys: &System) -> io::Result<PathBuf> {
   // UDF for install.esd, past ISO9660's 4 GiB; El Torito's image as its own sectors of 512 bytes.
   let efi = dir.join("efi/microsoft/boot/efisys_noprompt.bin");
   let sectors = fs::metadata(&efi)?.len() / 512;
-  let part = iso.with_extension("part.iso");
   let mut hdiutil = Command::new("hdiutil");
   hdiutil.args(["makehybrid", "-quiet", "-iso", "-udf", "-default-volume-name", "WIN11_ARM64"]);
   hdiutil.arg("-eltorito-boot").arg(&efi).args(["-no-emul-boot", "-eltorito-platform", "0xEF"]);
   hdiutil.args(["-boot-load-size", &sectors.to_string(), "-ov", "-o"]);
-  run(hdiutil.arg(&part).arg(&dir).stdin(Stdio::null()))?;
-  fs::rename(&part, &iso)?;
-  fs::remove_dir_all(&dir)?;
-  fs::remove_file(&esd)?;
-  Ok(iso)
+  run(hdiutil.arg(part).arg(dir).stdin(Stdio::null())).map(|_| ())
 }
 
 /// The CDs of a Windows VM being set up: the install media and the seed.
@@ -1312,6 +1410,26 @@ mod tests {
     assert_eq!(esd.extension().unwrap(), "esd");
     assert_ne!(lock(&media(sys)), lock(&esd));
     assert!(media(sys).to_string_lossy().ends_with("_A64FRE_en-us.pro.iso"));
+  }
+
+  #[test]
+  fn disk_room() {
+    let redirect = "HTTP/2 302\r\ncontent-length: 0\r\nlocation: /x\r\n\r\n";
+    let file = "HTTP/2 200\r\nContent-Length: 943232000\r\n\r\n";
+    assert_eq!(content_length(&format!("{redirect}{file}")), Some(943232000));
+    assert_eq!(content_length(&format!("{file}{}", "HTTP/1.1 200 OK\r\n")), None);
+    assert_eq!(content_length("HTTP/2 200\r\ncontent-length: soon\r\n"), None);
+
+    let dir = Path::new("/");
+    let free = vm::free(dir).unwrap();
+    assert!(free > 0 && room(dir, free / 2, "x").is_ok());
+    let err = room(dir, free * 2, "converting a.img to a raw disk").unwrap_err().to_string();
+    assert!(err.starts_with("converting a.img to a raw disk needs ") && err.contains("; / has "));
+    let full = io::Error::from_raw_os_error(28);
+    let err = ran_out("downloading a.img", dir, None, full).to_string();
+    assert!(err.starts_with("downloading a.img: the disk is full; / has "), "{err}");
+    assert_eq!(ran_out("x", dir, None, bad("other")).to_string(), "other");
+    assert_eq!(vm::gb(25_595_669_503), "25.6 GB");
   }
 
   fn lint(cmd: &str, args: &[&str], text: &str) -> bool {

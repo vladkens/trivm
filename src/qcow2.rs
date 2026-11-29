@@ -1,7 +1,8 @@
 // Copyright (c) vladkens | MIT License | https://github.com/vladkens/trivm
-//! qcow2 to a raw disk, which is what VZ reads: the distros ship their arm64 cloud disks as
-//! qcow2 only. Reads version 2 and 3 images without a backing file or encryption, clusters plain
-//! or deflated, as QEMU's docs/interop/qcow2.rst describes them; the raw file is sparse.
+//! qcow2 to a raw disk, which is what VZ reads, and the room that disk takes: the distros ship
+//! their arm64 cloud disks as qcow2 only. Reads version 2 and 3 images without a backing file or
+//! encryption, clusters plain or deflated, as QEMU's docs/interop/qcow2.rst describes them; the
+//! raw file is sparse.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -23,8 +24,15 @@ fn be64(b: &[u8], at: usize) -> u64 {
   u64::from_be_bytes(b[at..at + 8].try_into().unwrap_or_default())
 }
 
-/// Writes the qcow2 image `src` to `dst` as a raw disk of its virtual size.
-pub fn to_raw(src: &Path, dst: &Path) -> io::Result<()> {
+/// An image's header as `to_raw` and `data_size` read it, its L1 table read.
+struct Image {
+  f: File,
+  bits: u32,
+  size: u64,
+  l1: Vec<u8>,
+}
+
+fn open(src: &Path) -> io::Result<Image> {
   let mut f = File::open(src)?;
   let mut head = [0u8; 112];
   f.read_exact(&mut head[..72])?;
@@ -52,64 +60,94 @@ pub fn to_raw(src: &Path, dst: &Path) -> io::Result<()> {
     }
   }
 
-  let bits = be32(&head, 20);
-  let size = be64(&head, 24);
-  let cluster = 1u64 << bits;
-  let per_l2 = cluster / 8;
-
   let mut l1 = vec![0u8; be32(&head, 36) as usize * 8];
   f.read_exact_at(&mut l1, be64(&head, 40))?;
+  Ok(Image { f, bits: be32(&head, 20), size: be64(&head, 24), l1 })
+}
+
+impl Image {
+  /// Calls `each` with the offset in the disk and the L2 entry of each cluster that isn't
+  /// unallocated.
+  fn clusters(&self, mut each: impl FnMut(u64, u64) -> io::Result<()>) -> io::Result<()> {
+    let cluster = 1u64 << self.bits;
+    let mut l2 = vec![0u8; cluster as usize];
+    for (i, x) in self.l1.chunks(8).enumerate() {
+      let table = be64(x, 0) & OFFSET;
+      if table == 0 {
+        continue;
+      }
+
+      self.f.read_exact_at(&mut l2, table)?;
+      for (j, x) in l2.chunks(8).enumerate() {
+        let entry = be64(x, 0);
+        let at = (i as u64 * (cluster / 8) + j as u64) * cluster;
+        if at < self.size && entry & !(1 << 63) != 0 {
+          each(at, entry)?;
+        }
+      }
+    }
+
+    Ok(())
+  }
+}
+
+/// The bytes of the image's clusters that hold data: the most its raw disk takes on the disk.
+pub fn data_size(src: &Path) -> io::Result<u64> {
+  let img = open(src)?;
+  let mut n = 0;
+  img.clusters(|_, entry| {
+    let data = entry & COMPRESSED != 0 || (entry & ZERO == 0 && entry & OFFSET != 0);
+    n += data as u64;
+    Ok(())
+  })?;
+
+  Ok(n << img.bits)
+}
+
+/// Writes the qcow2 image `src` to `dst` as a raw disk of its virtual size.
+pub fn to_raw(src: &Path, dst: &Path) -> io::Result<()> {
+  let img = open(src)?;
+  let (bits, size) = (img.bits, img.size);
+  let cluster = 1u64 << bits;
+  let mut f = img.f.try_clone()?;
 
   let out = File::create(dst)?;
   out.set_len(size)?;
-  let mut l2 = vec![0u8; cluster as usize];
   let mut data = vec![0u8; cluster as usize];
-  for (i, x) in l1.chunks(8).enumerate() {
-    let table = be64(x, 0) & OFFSET;
-    if table == 0 {
-      continue;
+
+  img.clusters(|at, entry| {
+    let len = cluster.min(size - at) as usize;
+    if entry & COMPRESSED != 0 {
+      // The offset's bits, then the count of 512-byte sectors after the first.
+      let x = 62 - (bits - 8);
+      let host = entry & ((1 << x) - 1);
+      let sectors = (entry >> x) & ((1 << (bits - 8)) - 1);
+      let mut packed = vec![0u8; ((sectors + 1) * 512 - (host & 511)) as usize];
+      let read = read_at(&mut f, &mut packed, host)?;
+
+      let raw =
+        miniz_oxide::inflate::decompress_to_vec_with_limit(&packed[..read], cluster as usize);
+      let raw =
+        raw.map_err(|e| bad(format!("{}: a cluster doesn't inflate: {e:?}", src.display())))?;
+      if raw.iter().any(|x| *x != 0) {
+        out.write_all_at(&raw[..len.min(raw.len())], at)?;
+      }
+
+      return Ok(());
     }
 
-    f.read_exact_at(&mut l2, table)?;
-    for (j, x) in l2.chunks(8).enumerate() {
-      let entry = be64(x, 0);
-      let at = (i as u64 * per_l2 + j as u64) * cluster;
-      if at >= size || entry & !(1 << 63) == 0 {
-        continue;
-      }
-
-      let len = cluster.min(size - at) as usize;
-      if entry & COMPRESSED != 0 {
-        // The offset's bits, then the count of 512-byte sectors after the first.
-        let x = 62 - (bits - 8);
-        let host = entry & ((1 << x) - 1);
-        let sectors = (entry >> x) & ((1 << (bits - 8)) - 1);
-        let mut packed = vec![0u8; ((sectors + 1) * 512 - (host & 511)) as usize];
-        let read = read_at(&mut f, &mut packed, host)?;
-        let raw =
-          miniz_oxide::inflate::decompress_to_vec_with_limit(&packed[..read], cluster as usize);
-        let raw =
-          raw.map_err(|e| bad(format!("{}: a cluster doesn't inflate: {e:?}", src.display())))?;
-        if raw.iter().any(|x| *x != 0) {
-          out.write_all_at(&raw[..len.min(raw.len())], at)?;
-        }
-
-        continue;
-      }
-
-      let host = entry & OFFSET;
-      if entry & ZERO != 0 || host == 0 {
-        continue;
-      }
-
-      f.read_exact_at(&mut data[..len], host)?;
-      if data[..len].iter().any(|x| *x != 0) {
-        out.write_all_at(&data[..len], at)?;
-      }
+    let host = entry & OFFSET;
+    if entry & ZERO != 0 || host == 0 {
+      return Ok(());
     }
-  }
 
-  Ok(())
+    f.read_exact_at(&mut data[..len], host)?;
+    if data[..len].iter().any(|x| *x != 0) {
+      out.write_all_at(&data[..len], at)?;
+    }
+
+    Ok(())
+  })
 }
 
 /// Reads what there is at `at`, up to `buf`'s size: a compressed cluster's sectors may run past
@@ -163,6 +201,8 @@ mod tests {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.qcow2"), image()).unwrap();
     to_raw(&dir.join("a.qcow2"), &dir.join("a.raw")).unwrap();
+    // The plain cluster and the deflated one; not the zero one.
+    assert_eq!(data_size(&dir.join("a.qcow2")).unwrap(), 1024);
 
     let raw = std::fs::read(dir.join("a.raw")).unwrap();
     assert_eq!(raw.len(), 2048);

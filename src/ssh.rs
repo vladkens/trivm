@@ -141,7 +141,7 @@ const MACOS_DESKTOP: &str = r#"desktop() {
     echo 'usage: desktop <program> [args]' >&2
     return 2
   fi
-  local exe=$1 uid tmp d job s=0 x n=0 up=0
+  local exe=$1 uid tmp d job s=0 x n=0 up=0 log
   case $exe in
     */*) ;;
     *) exe=$(whence -p -- "$exe") || exe= ;;
@@ -151,9 +151,12 @@ const MACOS_DESKTOP: &str = r#"desktop() {
     ?*) exe=$PWD/$exe ;;
   esac
   exe=${exe%/}
+  log=$HOME/desktop-logs/${exe##*/}.log
   if [ -d "$exe" ] && [ "${exe%.app}" != "$exe" ]; then
     shift
-    if [ $# -gt 0 ]; then open -a "$exe" --args "$@"; else open -a "$exe"; fi
+    mkdir -p "${log%/*}" || return
+    [ $# -eq 0 ] || set -- --args "$@"
+    open -a "$exe" --stdout "$log" --stderr "$log" "$@"
     return
   fi
   if [ ! -f "$exe" ] || [ ! -x "$exe" ]; then
@@ -161,6 +164,7 @@ const MACOS_DESKTOP: &str = r#"desktop() {
     return 127
   fi
   shift
+  mkdir -p "${log%/*}" || return
   uid=$(id -u)
   tmp=$(getconf DARWIN_USER_TEMP_DIR)
   launchctl print "gui/$uid" | awk '$1 == 0 && $3 ~ /^trivm\.desktop\./ { print $3 }' |
@@ -184,6 +188,8 @@ EOF
     plutil -insert ProgramArguments -string "$x" -append "$d/job.plist" || s=1
   done
   [ $s -eq 0 ] && plutil -insert WorkingDirectory -string "$PWD" "$d/job.plist" &&
+    plutil -insert StandardOutPath -string "$log" "$d/job.plist" &&
+    plutil -insert StandardErrorPath -string "$log" "$d/job.plist" &&
     plutil -insert EnvironmentVariables.PATH -string "$PATH" "$d/job.plist" &&
     launchctl bootstrap "gui/$uid" "$d/job.plist" || { rm -rf "$d"; return 1; }
   # The domain's line of the job: its pid and last status, not its arguments, which may say
@@ -220,7 +226,7 @@ desktop() {
     echo 'usage: desktop <program> [args]' >&2
     return 2
   fi
-  local exe=$1 unit k v state= code= status=
+  local exe=$1 unit k v state= code= status= log
   case $exe in
     */*) ;;
     *) exe=$(type -P -- "$exe") || exe= ;;
@@ -234,6 +240,8 @@ desktop() {
     return 127
   fi
   shift
+  log=$HOME/desktop-logs/${exe##*/}.log
+  mkdir -p "${log%/*}" || return
   set -- "$exe" "${@//\$/\$\$}"
   for k in $(compgen -e); do
     case $k in PWD | OLDPWD | SHLVL | _) continue ;; esac
@@ -254,7 +262,7 @@ desktop() {
       fi
     done
   systemd-run --user --quiet --unit="$unit" --service-type=exec --same-dir -E "PATH=$PATH" \
-    -p KillMode=process -p StandardOutput=null -p StandardError=null "$@" || {
+    -p KillMode=process -p "StandardOutput=append:$log" -p "StandardError=append:$log" "$@" || {
     systemctl --user reset-failed "$unit" 2>/dev/null || true
     echo "desktop: $exe couldn't be executed" >&2
     return 1
