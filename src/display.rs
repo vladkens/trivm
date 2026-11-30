@@ -552,11 +552,20 @@ fn pause(ms: u64) {
 
 /// Presses the keys in order and releases them in reverse.
 fn press(codes: &[u16], act: Do) -> io::Result<()> {
+  down(codes, act)?;
+  up(codes, act)
+}
+
+fn down(codes: &[u16], act: Do) -> io::Result<()> {
   for code in codes {
     act(Act::Key(*code, true))?;
     pause(5);
   }
 
+  Ok(())
+}
+
+fn up(codes: &[u16], act: Do) -> io::Result<()> {
   for code in codes.iter().rev() {
     act(Act::Key(*code, false))?;
     pause(5);
@@ -595,8 +604,16 @@ pub fn typing(text: &str, act: Do) -> io::Result<String> {
   Ok(String::new())
 }
 
-pub fn keys(spec: &str, act: Do) -> io::Result<String> {
-  press(&combo(spec)?, act)?;
+/// Presses the keys and releases them, or with `hold` only presses them, or only releases them
+/// (false), in reverse.
+pub fn keys(spec: &str, hold: Option<bool>, act: Do) -> io::Result<String> {
+  let codes = combo(spec)?;
+  match hold {
+    None => press(&codes, act)?,
+    Some(true) => down(&codes, act)?,
+    Some(false) => up(&codes, act)?,
+  }
+
   Ok(String::new())
 }
 

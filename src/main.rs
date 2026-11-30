@@ -27,7 +27,7 @@ mod windows;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -105,11 +105,12 @@ fn start_cli() -> io::Result<ExitCode> {
     }
     Cmd::Move { vm, x, y } => _ = ask(&Vm::open(&vm)?, &format!("move {x} {y}"), "")?,
     Cmd::Type { vm, text } => _ = ask(&Vm::open(&vm)?, "type", &text)?,
-    Cmd::Key { vm, keys } => _ = ask(&Vm::open(&vm)?, &format!("key {keys}"), "")?,
+    Cmd::Key { vm, keys, hold: None } => _ = ask(&Vm::open(&vm)?, &format!("key {keys}"), "")?,
+    Cmd::Key { vm, keys, hold: Some(down) } => hold(&Vm::open(&vm)?, &keys, down)?,
     Cmd::Mic { vm, file } => mic::mic(&vm, file.as_deref())?,
-    Cmd::Ui { vm, app } => ui::ui(&vm, app.as_deref())?,
-    Cmd::ClickName { vm, name, app, right, double } => {
-      ui::click(&vm, &name, app.as_deref(), right, double)?;
+    Cmd::Ui { vm, app, wait } => ui::ui(&vm, app.as_deref(), wait)?,
+    Cmd::ClickName { vm, name, app, right, double, wait } => {
+      ui::click(&vm, &name, app.as_deref(), right, double, wait)?;
     }
     Cmd::Serve { vm, recovery } => {
       signed()?;
@@ -117,6 +118,7 @@ fn start_cli() -> io::Result<ExitCode> {
     }
     Cmd::Reap => clone::reap()?,
     Cmd::Listen { vm } => mic::listen(&vm)?,
+    Cmd::Unhold { vm, at } => unhold(&Vm::open(&vm)?, at)?,
   }
 
   Ok(ExitCode::SUCCESS)
@@ -198,6 +200,91 @@ fn signed() -> io::Result<()> {
   fs::rename(&copy, &exe)?;
   eprintln!("trivm: signed {} with the virtualization entitlement", exe.display());
   Err(Command::new(&exe).args(env::args_os().skip(1)).env("TRIVM_SIGNED", "1").exec())
+}
+
+// MARK: Keys held
+
+/// How long `key --down`'s keys stay down at most: a run that fails before its `key --up` leaves
+/// none down for good, which the guest would repeat.
+const HOLD: Duration = Duration::from_secs(60);
+
+/// `key --down` and `--up`: the keys pressed and left down, or let go with those held. The VM's
+/// `keys` has them and the time they go (ms since 1970) for `_keys`, which `--down` starts. One
+/// hold at a time: a `--down` lets the last one's keys go first, as a run that failed left them.
+fn hold(vm: &Vm, keys: &str, down: bool) -> io::Result<()> {
+  display::combo(keys)?;
+  let path = vm.state("keys");
+  let _lock = keys_lock(vm)?;
+  if !down {
+    ask(vm, &format!("key {keys} up"), "")?;
+  }
+
+  if let Some((_, held)) = held(&path)
+    && (down || held != keys)
+  {
+    ask(vm, &format!("key {held} up"), "")?;
+  }
+
+  vm::gone(fs::remove_file(&path))?;
+  if !down {
+    return Ok(());
+  }
+
+  let at = unix_ms() + HOLD.as_millis();
+  fs::write(&path, format!("{at} {keys}\n"))?;
+  let log = fs::OpenOptions::new().create(true).append(true).open(vm.state("log"))?;
+  let mut cmd = Command::new(env::current_exe()?);
+  cmd.args(["_keys", &vm.name, &at.to_string()]).stdin(Stdio::null()).stdout(Stdio::null());
+  detach(cmd.stderr(log));
+  let pressed = cmd.spawn().and_then(|_| ask(vm, &format!("key {keys} down"), ""));
+  if pressed.is_err() {
+    let _ = fs::remove_file(&path);
+  }
+
+  pressed.map(|_| ())
+}
+
+/// The time the keys held go and the keys, from the VM's `keys`.
+fn held(path: &Path) -> Option<(u128, String)> {
+  let text = fs::read_to_string(path).ok()?;
+  let (at, keys) = text.trim().split_once(' ')?;
+  Some((at.parse().ok()?, keys.to_string()))
+}
+
+/// Taken while `keys` is read and written.
+fn keys_lock(vm: &Vm) -> io::Result<fs::File> {
+  vm::made(&vm.state_dir)?;
+  let f = fs::File::create(vm.state("keys.lock"))?;
+  f.lock()?;
+  Ok(f)
+}
+
+/// `_keys <vm> <at>`: lets the keys held go at `at` unless the hold is over or another `--down`
+/// has made one of its own, which its own `_keys` ends.
+fn unhold(vm: &Vm, at: u128) -> io::Result<()> {
+  let path = vm.state("keys");
+  loop {
+    if held(&path).is_none_or(|(x, _)| x != at) {
+      return Ok(());
+    }
+
+    let now = unix_ms();
+    if now >= at {
+      break;
+    }
+
+    thread::sleep(Duration::from_millis((at - now).min(250) as u64));
+  }
+
+  let _lock = keys_lock(vm)?;
+  let Some((x, keys)) = held(&path) else { return Ok(()) };
+  if x != at {
+    return Ok(());
+  }
+
+  fs::remove_file(&path)?;
+  eprintln!("trivm: {keys} held for {} s; let go", HOLD.as_secs());
+  ask(vm, &format!("key {keys} up"), "").map(|_| ())
 }
 
 // MARK: Lifecycle
@@ -562,7 +649,12 @@ fn delete(vm: &Vm, was: Option<u64>, new: bool) -> io::Result<()> {
 /// Removes the VM under its lock if its data folder is the one it had (`was`, none if a delete cut
 /// short removed it): another may have removed it meanwhile and made one of its name, which stays.
 fn remove(vm: &Vm, was: Option<u64>) -> io::Result<()> {
-  let _lock = vm.take()?;
+  // A full disk with no lock's file, its state folder gone, and no process, which would make it.
+  let _lock = match vm.take() {
+    Err(e) if e.raw_os_error() == Some(28) && !vm.state("pid").exists() => None,
+    x => Some(x?),
+  };
+
   if data_ino(vm) != was {
     return Err(bad(format!("{} was deleted meanwhile; see trivm list", vm.name)));
   }
