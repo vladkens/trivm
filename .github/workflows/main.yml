@@ -4,12 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+    # edited: a PR renamed to `release: vX.Y.Z` gets the release jobs too.
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# PR runs cancel older ones. A main run is never cancelled mid-way (a newer push replaces only a waiting one), so a dev release is never cut off; a release commit gets its own group, so it is never replaced.
+# PR runs cancel older ones. A main run is never cancelled mid-way; a release commit gets its own group, so it is never replaced.
 concurrency:
   group: ${{ github.workflow }}-${{ startsWith(github.event.head_commit.message, 'release:') && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -33,19 +35,19 @@ jobs:
       - run: make check
       - run: make test
 
-  # vladkens/actions: build makes the archive; publish ships the dev pre-release, or the crate and release on a release: commit
+  # vladkens/actions: build makes the archive; publish ships the release on a release: commit.
+  # Only for a release PR or commit, or a manual run.
   build:
-    if: "github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || startsWith(github.event.pull_request.title, 'release: v')"
-    runs-on: macos-latest # AppKit and Virtualization.framework: the build and the crates dry run need a Mac
+    if: "github.event_name == 'workflow_dispatch' || startsWith(github.event.pull_request.title, 'release: v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v'))"
+    runs-on: macos-latest # AppKit and Virtualization.framework: the build needs a Mac
     steps:
       - uses: actions/checkout@v7
       - run: rustup update --no-self-update stable && rustup default stable
-      # builds outside release commits as the `git describe` version, e.g. 0.9.0-12-g3672a1b;
       # not signed here: trivm signs itself with the virtualization entitlement at its first VM
       - uses: vladkens/actions/rust-build@v1
         with:
           targets: aarch64-apple-darwin
-          dev: true
+          crates: false
 
   publish:
     if: github.ref == 'refs/heads/main'
@@ -54,11 +56,14 @@ jobs:
     permissions:
       attestations: write
       contents: write
-      id-token: write # crates.io Trusted Publishing and attestations
+      id-token: write # attestations
     steps:
       - uses: actions/checkout@v7
       - id: release
         uses: vladkens/actions/rust-publish@v1
+        with:
+          crates: false
+          dev: false
 
       - uses: vladkens/actions/homebrew-bump@v1
         with:
