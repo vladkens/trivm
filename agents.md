@@ -86,10 +86,10 @@ what trivm does, so the two aren't mixed up:
   fix.
 - Ask the person only when what trivm does must change, a heavy dependency is needed, or the
   request is ambiguous. Otherwise decide and say so in your report.
-- Release: a PR titled `release: vX.Y.Z`, `Cargo.toml`'s version, with its `changelog.md` section
-  written from the git history; `changelog.md` changes in no other PR, and a release PR changes no
-  workflow, as CI couldn't tag it. Merged, CI tags it, publishes the archive for Apple silicon and
-  bumps the formula in vladkens/homebrew-tap; no tag is pushed by hand, and nothing is published
-  but a release.
+- Release: a PR titled `release: vX.Y.Z` from its first push (a rename runs no check until the
+  next), `Cargo.toml`'s version, with its `changelog.md` section written from the git history;
+  `changelog.md` changes in no other PR, and a release PR changes no workflow, as CI couldn't tag
+  it. Merged, CI tags it, publishes the archive for Apple silicon, and bumps the formula in
+  vladkens/homebrew-tap; no tag is pushed by hand.
 - Keep docs to `readme.md` (users), the rustdoc, `agents.md`, the roadmap and the plans. No
   progress journals, run logs or disclaimer paragraphs.
