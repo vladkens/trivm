@@ -1,6 +1,14 @@
-# trivm
+<div align="center">
 
-**Test desktop apps on macOS, Linux and Windows VMs on Apple silicon, driven from the terminal by coding agents.**
+<img src="docs/brand/header.png" alt="trivm" width="600" />
+
+**Test desktop apps on macOS, Linux and Windows VMs on Apple silicon, driven from the terminal by coding agents**
+
+[<img src="https://badges.ws/github/release/vladkens/trivm" alt="version" />](https://github.com/vladkens/trivm/releases)
+[<img src="https://badges.ws/github/license/vladkens/trivm" alt="license" />](https://github.com/vladkens/trivm/blob/main/LICENSE)
+[<img src="https://badges.ws/badge/-/buy%20me%20a%20coffee/ff813f?icon=buymeacoffee&label" alt="donate" />](https://buymeacoffee.com/vladkens)
+
+</div>
 
 trivm installs a system into a VM with one command and no clicks, runs it in the background, and
 lets an agent (or you) run commands in it, copy files, take screenshots, click and type, all from

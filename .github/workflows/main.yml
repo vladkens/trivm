@@ -33,10 +33,10 @@ jobs:
       - run: make check
       - run: make test
 
-  # vladkens/actions: build makes the archive; publish ships the dev pre-release, or the crate and release on a release: commit
+  # vladkens/actions: build makes the archive; publish ships the dev pre-release, or the release on a release: commit
   build:
     if: "github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || startsWith(github.event.pull_request.title, 'release: v')"
-    runs-on: macos-latest # AppKit and Virtualization.framework: the build and the crates dry run need a Mac
+    runs-on: macos-latest # AppKit and Virtualization.framework: the build needs a Mac
     steps:
       - uses: actions/checkout@v7
       - run: rustup update --no-self-update stable && rustup default stable
@@ -46,6 +46,7 @@ jobs:
         with:
           targets: aarch64-apple-darwin
           dev: true
+          crates: false
 
   publish:
     if: github.ref == 'refs/heads/main'
@@ -54,11 +55,13 @@ jobs:
     permissions:
       attestations: write
       contents: write
-      id-token: write # crates.io Trusted Publishing and attestations
+      id-token: write # attestations
     steps:
       - uses: actions/checkout@v7
       - id: release
         uses: vladkens/actions/rust-publish@v1
+        with:
+          crates: false
 
       - uses: vladkens/actions/homebrew-bump@v1
         with:
