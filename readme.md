@@ -2,8 +2,6 @@
 
 <img src="docs/brand/header.png" alt="trivm" width="600" />
 
-**Test desktop apps on macOS, Linux and Windows VMs on Apple silicon, driven from the terminal by coding agents**
-
 [<img src="https://badges.ws/github/release/vladkens/trivm" alt="version" />](https://github.com/vladkens/trivm/releases)
 [<img src="https://badges.ws/github/license/vladkens/trivm" alt="license" />](https://github.com/vladkens/trivm/blob/main/LICENSE)
 [<img src="https://badges.ws/badge/-/buy%20me%20a%20coffee/ff813f?icon=buymeacoffee&label" alt="donate" />](https://buymeacoffee.com/vladkens)
@@ -21,13 +19,13 @@ trivm shot ubuntu-24.04 shot.png   # a screenshot, for the agent to look at
 
 ## 🌟 Features
 
-- 🖥️ macOS 15, 26 and 27; Ubuntu, Debian and Fedora with their desktops; Windows 11
+- 🖥️ **macOS, Linux and Windows** on one Mac: macOS 15, 26, 27, Ubuntu, Debian, Fedora, Windows 11
 - 📦 Each system from its vendor's own images, pinned by SHA-256, set up with no clicks
-- 🖱️ Buttons by name on all three systems, Wayland too: click `Settings`, not a pixel
-- 🔐 macOS permissions (Accessibility, Screen Recording...) for your app, with no clicks
+- 🖱️ **Buttons by name** on all three systems, Wayland too: click `Settings`, not a pixel
+- 🔐 **macOS permissions** (Accessibility, Screen Recording...) for your app, with no clicks
 - 🎙️ A microphone in the guest fed from an audio file, for voice and dictation apps
 - ⌨️ Screenshots, clicks, typing and keys held down, as for a hold-to-talk hotkey
-- 🧪 Throwaway clones made in a second, for a clean system in every test
+- 🧪 **Throwaway clones** made in a second, for a clean system in every test
 - 🦀 One binary in Rust: no UTM, no AppleScript
 
 Requires a Mac with Apple silicon on macOS 27; Windows guests also need
@@ -86,13 +84,6 @@ made for testing desktop apps:
 - Windows 11 too, beside macOS and Linux, each with one command
 - Clicks by an element's name on all three systems, Wayland too
 - macOS permissions with no clicks, a microphone fed from a file, throwaway clones
-
-## 🤖 How it's made
-
-trivm is built with AI agents following [agents.md](agents.md): I choose what to build, review the
-changes and test them on real VMs. Before agents, I wrote software by hand for years
-([macmon](https://github.com/vladkens/macmon), [twscrape](https://github.com/vladkens/twscrape),
-[ecloop](https://github.com/vladkens/ecloop)).
 
 ## 🤝 Contributing
 
