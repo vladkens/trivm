@@ -2,6 +2,8 @@
 
 <img src="docs/brand/header.png" alt="trivm" width="600" />
 
+**macOS, Linux and Windows VMs for coding agents, from the CLI**
+
 [<img src="https://badges.ws/github/release/vladkens/trivm" alt="version" />](https://github.com/vladkens/trivm/releases)
 [<img src="https://badges.ws/github/license/vladkens/trivm" alt="license" />](https://github.com/vladkens/trivm/blob/main/LICENSE)
 [<img src="https://badges.ws/badge/-/buy%20me%20a%20coffee/ff813f?icon=buymeacoffee&label" alt="donate" />](https://buymeacoffee.com/vladkens)
