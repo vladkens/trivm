@@ -13,12 +13,12 @@ Done: 2026-12-02
 - `trivm help <command>`, `trivm <command> --help` and `-h` anywhere among its flags print the command's help, as `start <vm> --help` printed trivm's. `exec`, `run` and `type` take dashes as their text, so only a first argument asks: `exec --help` is help, `exec <vm> ls --help` runs it, `type <vm> --help` types it. A help flag on a command with no help (`version`, the hidden ones) prints trivm's, as before. `help foo` is an error: "unknown command foo; see trivm help".
 - Errors: a bare `os` points at `trivm help os`; the usage errors and "unknown command …; see trivm help" stay.
 - No colors: trivm's help had none, so a terminal and a pipe print the same.
-- The readme and `agents.md` point at `trivm help <command>`; the readme keeps the user and the files.
+- `agents.md` points at `trivm help <command>`; the readme's line on the help comes with the release PR, which rewrites the readme.
 
 ## Tasks
 
 - [x] 1. The top help and each command's in `args.rs`, `help <command>` and `<command> --help` parsed; unit tests: the forms, an unknown command, every command's help listed, each line of all of them within 80 columns, the systems in `create`'s help too.
-- [x] 2. The readme and `agents.md` point at `trivm help <command>`.
+- [x] 2. `agents.md` points at `trivm help <command>`.
 
 ## Checks
 
