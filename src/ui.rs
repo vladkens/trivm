@@ -1047,7 +1047,7 @@ fn agent_desktop(vm: &Vm, args: &[&str]) -> io::Result<Json> {
     let mut child = ssh.spawn()?;
     // Dropped once written: the end of the input.
     if let Some(mut x) = child.stdin.take() {
-      x.write_all(input.as_bytes())?;
+      x.write_all(&input)?;
     }
 
     let out = child.wait_with_output()?;
@@ -1081,17 +1081,17 @@ fn agent_desktop(vm: &Vm, args: &[&str]) -> io::Result<Json> {
 }
 
 /// The guest's command line that runs agent-desktop with the arguments, and its input.
-fn command(vm: &Vm, args: &[&str]) -> io::Result<(String, String)> {
+fn command(vm: &Vm, args: &[&str]) -> io::Result<(String, Vec<u8>)> {
   let sh =
     |script: String, rest: String| format!("sh -c {} ui {VERSION} {rest}", ssh::quote(&script));
   Ok(match vm.config.os() {
     Os::Macos => {
-      (sh(format!("{HAS}{ALLOWED}{MACOS_RUN}"), ssh::quote(&plist_strings(args))), String::new())
+      (sh(format!("{HAS}{ALLOWED}{MACOS_RUN}"), ssh::quote(&plist_strings(args))), Vec::new())
     }
     Os::Linux => {
       let args: Vec<_> = args.iter().map(|x| ssh::quote(x)).collect();
       let env = if desktop(vm)?.wayland() { WAYLAND_ENV } else { "" };
-      (sh(format!("{HAS}shift\n{env}exec {BIN} \"$@\"\n"), args.join(" ")), String::new())
+      (sh(format!("{HAS}shift\n{env}exec {BIN} \"$@\"\n"), args.join(" ")), Vec::new())
     }
     Os::Windows => {
       let line = windows::batch_line(&[&[WINDOWS_BIN], args].concat());
@@ -1103,7 +1103,8 @@ fn command(vm: &Vm, args: &[&str]) -> io::Result<(String, String)> {
       }
 
       let exe = windows::quote(WINDOWS_BIN);
-      (windows::powershell(&format!("$version = '{VERSION}'\n$exe = {exe}\n{WINDOWS_RUN}"))?, line)
+      let script = windows::input(&format!("$version = '{VERSION}'\n$exe = {exe}\n{WINDOWS_RUN}"));
+      (windows::POWERSHELL.into(), [script, line.into_bytes()].concat())
     }
   })
 }

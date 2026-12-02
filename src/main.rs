@@ -24,11 +24,11 @@ mod vm;
 mod vz;
 mod windows;
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Output, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::{env, fs, io, thread};
@@ -138,8 +138,27 @@ pub fn ask(vm: &Vm, req: &str, body: &str) -> io::Result<String> {
 
 /// The output of `cmd`, which must succeed; when it fails, the error has its stderr.
 pub fn run(cmd: &mut Command) -> io::Result<Vec<u8>> {
+  let out = cmd.output();
+  checked(cmd, out)
+}
+
+/// [run] with `input` written to the command's stdin, beside the reads of its output, so a full
+/// pipe holds neither up.
+pub fn run_with(cmd: &mut Command, input: &[u8]) -> io::Result<Vec<u8>> {
+  let child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+  let out = child.and_then(|mut x| {
+    let stdin = x.stdin.take();
+    thread::scope(|s| {
+      s.spawn(|| stdin.map(|mut x| x.write_all(input)));
+      x.wait_with_output()
+    })
+  });
+  checked(cmd, out)
+}
+
+fn checked(cmd: &Command, out: io::Result<Output>) -> io::Result<Vec<u8>> {
   let name = cmd.get_program().to_string_lossy().into_owned();
-  let out = match cmd.output() {
+  let out = match out {
     Ok(x) => x,
     Err(e) if e.kind() == io::ErrorKind::NotFound => {
       return Err(io::Error::new(e.kind(), format!("{name} not found")));
