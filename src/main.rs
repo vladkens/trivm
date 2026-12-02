@@ -104,6 +104,9 @@ fn start_cli() -> io::Result<ExitCode> {
       ask(&Vm::open(&vm)?, &format!("click {x} {y} {button} {clicks}"), "")?;
     }
     Cmd::Move { vm, x, y } => _ = ask(&Vm::open(&vm)?, &format!("move {x} {y}"), "")?,
+    Cmd::Drag { vm, from: (x, y), to: (x2, y2) } => {
+      ask(&Vm::open(&vm)?, &format!("drag {x} {y} {x2} {y2}"), "")?;
+    }
     Cmd::Scroll { vm, x, y, n } => {
       let vm = Vm::open(&vm)?;
       if vm.config.os() == Os::Macos {

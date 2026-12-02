@@ -57,6 +57,8 @@ pub struct Display {
   title: String,
   /// Modifiers held by the keys sent so far.
   flags: NSEventModifierFlags,
+  /// The mouse button held, right or not: a move then is a drag.
+  held: Option<bool>,
   _sink: Retained<NSWindow>,
 }
 
@@ -108,7 +110,8 @@ impl Display {
     sink.orderFrontRegardless();
 
     let flags = NSEventModifierFlags::empty();
-    Self { view, holder, window: None, screen, title: title.into(), flags, _sink: sink }
+    let (window, held) = (None, None);
+    Self { view, holder, window, screen, title: title.into(), flags, held, _sink: sink }
   }
 
   /// The screen as a bitmap, scaled by `k`, opaque: Linux's framebuffer is XRGB, its unused byte
@@ -161,10 +164,15 @@ impl Display {
     let now = NSProcessInfo::processInfo().systemUptime();
     let number = window.windowNumber();
 
-    let (kind, x, y, clicks) = match act {
+    // The button held after this event, which a move then drags.
+    let (kind, x, y, clicks, held) = match act {
       Act::Key(code, down) => return self.key(code, down, number, now),
       Act::Wheel(down) => return self.wheel(down),
-      Act::Move(x, y) => (NSEventType::MouseMoved, x, y, 0),
+      Act::Move(x, y) => match self.held {
+        None => (NSEventType::MouseMoved, x, y, 0, None),
+        Some(false) => (NSEventType::LeftMouseDragged, x, y, 1, Some(false)),
+        Some(true) => (NSEventType::RightMouseDragged, x, y, 1, Some(true)),
+      },
       Act::Button { x, y, right, down, clicks } => {
         let kind = match (right, down) {
           (false, true) => NSEventType::LeftMouseDown,
@@ -173,16 +181,12 @@ impl Display {
           (true, false) => NSEventType::RightMouseUp,
         };
 
-        (kind, x, y, clicks)
+        (kind, x, y, clicks, down.then_some(right))
       }
     };
 
     let at = self.point(x, y)?;
-    let pressure = if matches!(kind, NSEventType::LeftMouseDown | NSEventType::RightMouseDown) {
-      1.0
-    } else {
-      0.0
-    };
+    let pressure = if held.is_some() { 1.0 } else { 0.0 };
 
     let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
       kind,
@@ -198,7 +202,8 @@ impl Display {
     let mut e = e.ok_or_else(|| bad("no mouse event"))?;
 
     // An event made this way says button 0 whatever its type, and VZ reads the button from it.
-    if matches!(kind, NSEventType::RightMouseDown | NSEventType::RightMouseUp) {
+    let right = [NSEventType::RightMouseDown, NSEventType::RightMouseUp];
+    if right.contains(&kind) || kind == NSEventType::RightMouseDragged {
       let cg = e.CGEvent().ok_or_else(|| bad("no mouse event"))?;
       CGEvent::set_integer_value_field(Some(&cg), CGEventField::MouseEventButtonNumber, 1);
       e = NSEvent::eventWithCGEvent(&cg).ok_or_else(|| bad("no mouse event"))?;
@@ -209,9 +214,12 @@ impl Display {
       NSEventType::LeftMouseUp => self.view.mouseUp(&e),
       NSEventType::RightMouseDown => self.view.rightMouseDown(&e),
       NSEventType::RightMouseUp => self.view.rightMouseUp(&e),
+      NSEventType::LeftMouseDragged => self.view.mouseDragged(&e),
+      NSEventType::RightMouseDragged => self.view.rightMouseDragged(&e),
       _ => self.view.mouseMoved(&e),
     }
 
+    self.held = held;
     Ok(())
   }
 
@@ -614,6 +622,39 @@ pub fn pointer(x: f64, y: f64, right: Option<bool>, clicks: isize, act: Do) -> i
   Ok(String::new())
 }
 
+/// Presses the left button at `from`, moves to `to` in steps, stays a moment and lets go, as a
+/// person drags: an app starts a drag once the pointer goes a few pixels with the button down, a
+/// drop target takes it once it has seen the pointer over it. A failed step lets the button go.
+pub fn drag(from: (f64, f64), to: (f64, f64), act: Do) -> io::Result<String> {
+  let ((x, y), (x2, y2)) = (from, to);
+  // The target checked first: a point off the screen fails only when a step reaches it.
+  act(Act::Move(x2, y2))?;
+  act(Act::Move(x, y))?;
+  pause(50);
+  act(Act::Button { x, y, right: false, down: true, clicks: 1 })?;
+
+  let mut at = from;
+  let moved = (|| {
+    pause(150);
+    let steps = 20;
+    for i in 1..=steps {
+      let k = i as f64 / steps as f64;
+      let next = (x + (x2 - x) * k, y + (y2 - y) * k);
+      act(Act::Move(next.0, next.1))?;
+      at = next;
+      pause(25);
+    }
+
+    pause(300);
+    act(Act::Move(x2, y2))
+  })();
+
+  pause(100);
+  act(Act::Button { x: at.0, y: at.1, right: false, down: false, clicks: 1 })?;
+  pause(100);
+  moved.map(|_| String::new())
+}
+
 /// Turns the wheel `n` notches at a point, down, or up when negative, a notch at a time as a
 /// wheel turns.
 pub fn scroll(x: f64, y: f64, n: i32, act: Do) -> io::Result<String> {
@@ -682,5 +723,21 @@ mod tests {
     assert_eq!(combo("cmd+?").unwrap(), vec![0x37, SHIFT, 44]);
     assert_eq!(combo("shift+!").unwrap(), vec![SHIFT, 18]);
     assert!(combo("cmd+nope").is_err());
+  }
+
+  #[test]
+  fn drag_off_screen() {
+    // A screen of 100 pixels: nothing pressed for a target past it.
+    let pressed = std::cell::Cell::new(false);
+    let act = |x: Act| {
+      pressed.set(pressed.get() || matches!(x, Act::Button { .. }));
+      match x {
+        Act::Move(x, y) if x > 100.0 || y > 100.0 => Err(bad("off the screen")),
+        _ => Ok(()),
+      }
+    };
+
+    assert!(drag((10.0, 10.0), (200.0, 10.0), &act).is_err());
+    assert!(!pressed.get());
   }
 }

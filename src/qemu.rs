@@ -661,7 +661,7 @@ pub fn ask(vm: &Vm, req: &str, body: &str) -> io::Result<String> {
       Ok(String::new())
     }
 
-    ["move", x, y] | ["click", x, y, ..] | ["scroll", x, y, _] => {
+    ["move", x, y] | ["click", x, y, ..] | ["drag", x, y, ..] | ["scroll", x, y, _] => {
       let (qmp, w, h) = input(qmp, true)?;
       let act = |a: Act| qmp.borrow_mut().events(&events(&a, w, h)?);
       match words[..] {
@@ -669,6 +669,7 @@ pub fn ask(vm: &Vm, req: &str, body: &str) -> io::Result<String> {
           let clicks = clicks.parse().map_err(|_| bad("not a click count"))?;
           display::pointer(num(x)?, num(y)?, Some(button == "right"), clicks, &act)
         }
+        ["drag", _, _, x2, y2] => display::drag((num(x)?, num(y)?), (num(x2)?, num(y2)?), &act),
         ["scroll", _, _, n] => display::scroll(num(x)?, num(y)?, num(n)? as i32, &act),
         _ => display::pointer(num(x)?, num(y)?, None, 0, &act),
       }

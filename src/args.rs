@@ -33,6 +33,7 @@ The desktop:
   shot <vm> [file]    a PNG of the screen
   click <vm> <x> <y>  click at a point, or an element with --name <text>
   move <vm> <x> <y>   move the pointer there
+  drag <vm> x y x y   drag from a point to another: a file, a window
   scroll <vm> x y n   turn the wheel there n notches down, -n up
   type <vm> <text>    type text (US layout)
   key <vm> <keys>     press keys together, e.g. enter, cmd+space
@@ -246,6 +247,17 @@ Move the pointer to a point in a shot's pixels, from the host.
 ",
   ),
   (
+    "drag",
+    "\
+Usage: trivm drag <vm> <x> <y> <x2> <y2>
+
+Drag from a point to another in a shot's pixels, from the host, as a person
+does: the left button pressed at x y, the pointer moved to x2 y2 in steps, held
+there a moment for the target under it, then let go. A file dragged into
+Finder or Explorer, a window by its title, a slider.
+",
+  ),
+  (
     "scroll",
     "\
 Usage: trivm scroll <vm> <x> <y> <n>
@@ -383,6 +395,11 @@ pub enum Cmd {
     vm: String,
     x: f64,
     y: f64,
+  },
+  Drag {
+    vm: String,
+    from: (f64, f64),
+    to: (f64, f64),
   },
   Scroll {
     vm: String,
@@ -646,6 +663,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> io::Result<Cmd> {
       want(3, "<vm> <x> <y>")?;
       Cmd::Move { vm: pos[0].clone(), x: coord(&pos[1])?, y: coord(&pos[2])? }
     }
+
+    "drag" => {
+      want(5, "<vm> <x> <y> <x2> <y2>")?;
+      let (from, to) = ((coord(&pos[1])?, coord(&pos[2])?), (coord(&pos[3])?, coord(&pos[4])?));
+      Cmd::Drag { vm: pos[0].clone(), from, to }
+    }
     "scroll" => {
       want(4, "<vm> <x> <y> <n>")?;
       let n = pos[3].parse().ok().filter(|x: &i32| *x != 0 && x.abs() <= 100);
@@ -715,6 +738,11 @@ mod tests {
       args("click a 10 20.5 --double").unwrap(),
       Cmd::Click { vm: "a".into(), x: 10.0, y: 20.5, right: false, double: true }
     );
+    assert_eq!(
+      args("drag a 1 2 30 40.5").unwrap(),
+      Cmd::Drag { vm: "a".into(), from: (1.0, 2.0), to: (30.0, 40.5) }
+    );
+    assert!(args("drag a 1 2 30").is_err() && args("drag a 1 2 -3 4").is_err());
     assert_eq!(
       args("scroll a 1 2 -3").unwrap(),
       Cmd::Scroll { vm: "a".into(), x: 1.0, y: 2.0, n: -3 }

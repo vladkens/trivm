@@ -546,6 +546,7 @@ fn handle(req: &str) -> io::Result<String> {
     }
 
     ["move", x, y] => display::pointer(num(x)?, num(y)?, None, 0, &act),
+    ["drag", x, y, x2, y2] => display::drag((num(x)?, num(y)?), (num(x2)?, num(y2)?), &act),
     ["scroll", x, y, n] => display::scroll(num(x)?, num(y)?, num(n)? as i32, &act),
     ["click", x, y, button, clicks] => {
       let clicks = clicks.parse().map_err(|_| bad("not a click count"))?;

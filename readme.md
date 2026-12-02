@@ -26,7 +26,7 @@ trivm shot ubuntu-24.04 shot.png   # a screenshot, for the agent to look at
 - 🖱️ **Buttons by name** on all three systems, Wayland too: click `Settings`, not a pixel
 - 🔐 **macOS permissions** (Accessibility, Screen Recording...) for your app, with no clicks
 - 🎙️ A microphone in the guest fed from an audio file, for voice and dictation apps
-- ⌨️ Screenshots, clicks, typing and keys held down, as for a hold-to-talk hotkey
+- ⌨️ Screenshots, clicks, drags, typing and keys held down, as for a hold-to-talk hotkey
 - 🧪 **Throwaway clones** made in a second, for a clean system in every test
 - 🦀 One binary in Rust: no UTM, no AppleScript
 
