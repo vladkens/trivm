@@ -104,6 +104,14 @@ fn start_cli() -> io::Result<ExitCode> {
       ask(&Vm::open(&vm)?, &format!("click {x} {y} {button} {clicks}"), "")?;
     }
     Cmd::Move { vm, x, y } => _ = ask(&Vm::open(&vm)?, &format!("move {x} {y}"), "")?,
+    Cmd::Scroll { vm, x, y, n } => {
+      let vm = Vm::open(&vm)?;
+      if vm.config.os() == Os::Macos {
+        return Err(bad("a macOS VM takes no wheel from VZ's pointer: scroll with keys there"));
+      }
+
+      ask(&vm, &format!("scroll {x} {y} {n}"), "")?;
+    }
     Cmd::Type { vm, text } => _ = ask(&Vm::open(&vm)?, "type", &text)?,
     Cmd::Key { vm, keys, hold: None } => _ = ask(&Vm::open(&vm)?, &format!("key {keys}"), "")?,
     Cmd::Key { vm, keys, hold: Some(down) } => hold(&Vm::open(&vm)?, &keys, down)?,

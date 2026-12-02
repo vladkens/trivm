@@ -21,7 +21,9 @@ use objc2_app_kit::{
   NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::CGAffineTransform;
-use objc2_core_graphics::{CGEvent, CGEventField, CGWindowLevelForKey, CGWindowLevelKey};
+use objc2_core_graphics::{
+  CGEvent, CGEventField, CGScrollEventUnit, CGWindowLevelForKey, CGWindowLevelKey,
+};
 use objc2_core_image::CIImage;
 use objc2_foundation::{NSDictionary, NSPoint, NSProcessInfo, NSRect, NSSize, NSString};
 use objc2_io_surface::IOSurfaceRef;
@@ -34,8 +36,16 @@ use crate::vm::Screen;
 /// One input event, done on the main thread; the waits between them are the caller's.
 pub enum Act {
   Move(f64, f64),
-  Button { x: f64, y: f64, right: bool, down: bool, clicks: isize },
+  Button {
+    x: f64,
+    y: f64,
+    right: bool,
+    down: bool,
+    clicks: isize,
+  },
   Key(u16, bool),
+  /// The wheel turned a notch, down or up, where the pointer is.
+  Wheel(bool),
 }
 
 pub struct Display {
@@ -153,6 +163,7 @@ impl Display {
 
     let (kind, x, y, clicks) = match act {
       Act::Key(code, down) => return self.key(code, down, number, now),
+      Act::Wheel(down) => return self.wheel(down),
       Act::Move(x, y) => (NSEventType::MouseMoved, x, y, 0),
       Act::Button { x, y, right, down, clicks } => {
         let kind = match (right, down) {
@@ -201,6 +212,18 @@ impl Display {
       _ => self.view.mouseMoved(&e),
     }
 
+    Ok(())
+  }
+
+  /// A notch of the wheel, down as the wheel turned towards the person: CG's delta is the
+  /// content's, negative down. VZ passes the pixels to its digitizer's high-resolution wheel,
+  /// where a notch is 120 (a line event gives 10, which Linux adds up to no notch).
+  fn wheel(&self, down: bool) -> io::Result<()> {
+    let delta = if down { -120 } else { 120 };
+    let cg = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, delta, 0, 0);
+    let cg = cg.ok_or_else(|| bad("no scroll event"))?;
+    let e = NSEvent::eventWithCGEvent(&cg).ok_or_else(|| bad("no scroll event"))?;
+    self.view.scrollWheel(&e);
     Ok(())
   }
 
@@ -481,6 +504,7 @@ const NAMES: &[(&str, u16)] = &[
   ("f10", 109),
   ("f11", 103),
   ("f12", 111),
+  ("insert", INSERT),
   ("home", 115),
   ("pageup", 116),
   ("delete", 117),
@@ -494,6 +518,8 @@ const NAMES: &[(&str, u16)] = &[
 ];
 
 const SHIFT: u16 = 0x38;
+/// The Help key, where a Mac keyboard has Insert. VZ sends nothing for it, nor for any other code.
+pub const INSERT: u16 = 114;
 
 /// The keys that type `c`: Shift first when it needs it.
 pub fn chord(c: char) -> Option<Vec<u16>> {
@@ -588,6 +614,19 @@ pub fn pointer(x: f64, y: f64, right: Option<bool>, clicks: isize, act: Do) -> i
   Ok(String::new())
 }
 
+/// Turns the wheel `n` notches at a point, down, or up when negative, a notch at a time as a
+/// wheel turns.
+pub fn scroll(x: f64, y: f64, n: i32, act: Do) -> io::Result<String> {
+  act(Act::Move(x, y))?;
+  pause(50);
+  for _ in 0..n.unsigned_abs() {
+    act(Act::Wheel(n > 0))?;
+    pause(30);
+  }
+
+  Ok(String::new())
+}
+
 pub fn typing(text: &str, act: Do) -> io::Result<String> {
   let chords: Vec<Vec<u16>> = text
     .chars()
@@ -638,6 +677,7 @@ mod tests {
     assert_eq!(combo("cmd+space").unwrap(), vec![0x37, 49]);
     assert_eq!(combo("Ctrl+Alt+T").unwrap(), vec![0x3B, 0x3A, 17]);
     assert_eq!(combo("enter").unwrap(), vec![36]);
+    assert_eq!(combo("insert+n").unwrap(), vec![INSERT, 45]);
     assert_eq!(combo("cmd++").unwrap(), vec![0x37, SHIFT, 24]);
     assert_eq!(combo("cmd+?").unwrap(), vec![0x37, SHIFT, 44]);
     assert_eq!(combo("shift+!").unwrap(), vec![SHIFT, 18]);
