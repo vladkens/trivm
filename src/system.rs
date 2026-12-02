@@ -878,6 +878,7 @@ fn user_data(sys: &System, key: &str, tz: &str) -> String {
     Desktop::Own => ("", String::new(), String::new()),
   };
 
+  let files = if sys.desktop.wayland() { files } else { format!("{GTK_MOUSE}{files}") };
   let (files, run) = (files.replace("{user}", USER), run.replace("{user}", USER));
   let packages: Vec<_> =
     sys.packages.iter().chain(&["xdotool"]).map(|x| format!("'{x}'")).collect();
@@ -911,6 +912,15 @@ write_files:
 "#
   )
 }
+
+/// GTK 3 on X11 takes a pointer with absolute axes for a touchscreen when its name has neither
+/// "mouse" nor "pointer", as VZ's "Apple Inc. Virtual USB Digitizer": a press and a move then
+/// scroll the view instead of dragging. GTK 3 reads X's core events then, which are a mouse's.
+const GTK_MOUSE: &str = r#"  - path: /etc/environment
+    append: true
+    content: |
+      GDK_CORE_DEVICE_EVENTS=1
+"#;
 
 /// Fedora's Xfce comes with its screen saver, which locks, and its power manager, which blanks;
 /// their defaults for every user are written after the packages, which bring some of their own.
@@ -1579,6 +1589,8 @@ mod tests {
       assert_eq!(text.contains("path: /etc/xdg/hypr/hyprland.conf\n"), hyprland, "{}", sys.name);
       assert_eq!(text.contains("--systemd --all\n"), hyprland, "{}", sys.name);
       assert_eq!(text.contains("-M user@ start sockets.target"), hyprland, "{}", sys.name);
+      let x11 = !sys.desktop.wayland();
+      assert_eq!(text.contains("GDK_CORE_DEVICE_EVENTS=1\n"), x11, "{}", sys.name);
     }
 
     // The extension as GNOME Shell reads it, out of the seed's YAML.

@@ -58,7 +58,8 @@ what trivm does, so the two aren't mixed up:
   uncovered by minimizing the windows in front of it; on Wayland the windows' places from trivm's
   GNOME Shell extension (which the seed in `system.rs` puts in) or a KWin script read back from
   the journal, and GTK 4's frames from agent-desktop's refmaps (`ui.rs`); `desktop`'s launchd job
-  on macOS (`ssh.rs`); `LabConfig`'s skipped checks and `desktop`'s scheduled task (`windows.rs`).
+  on macOS (`ssh.rs`); `LabConfig`'s skipped checks and `desktop`'s scheduled task (`windows.rs`);
+  GTK 3 on X11 told to take VZ's pointer for a mouse, not a touchscreen (`system.rs`).
 - A hack goes with the last system that needs it: macOS 27 makes its user itself, so `apfs.rs`
   goes with 15 and 26. Keep this list current in the commit that adds or removes one.
 
