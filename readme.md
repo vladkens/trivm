@@ -2,7 +2,7 @@
 
 <img src="docs/brand/header.png" alt="trivm" width="600" />
 
-**Test desktop apps on macOS, Linux and Windows VMs on Apple silicon, driven from the terminal by coding agents**
+**macOS, Linux and Windows VMs for coding agents, from the CLI**
 
 [<img src="https://badges.ws/github/release/vladkens/trivm" alt="version" />](https://github.com/vladkens/trivm/releases)
 [<img src="https://badges.ws/github/license/vladkens/trivm" alt="license" />](https://github.com/vladkens/trivm/blob/main/LICENSE)
@@ -10,20 +10,36 @@
 
 </div>
 
-trivm installs a system into a VM with one command and no clicks, runs it in the background, and
-lets an agent (or you) run commands in it, copy files, take screenshots, click and type, all from
-the terminal. When you want to look, `trivm open` shows the VM in a window.
+trivm runs macOS, Linux and Windows in VMs on your Mac, so a coding agent can test your desktop
+app in all three from the terminal: install it, click its buttons by name, type, take screenshots.
 
-- macOS 15, 26 and 27; Ubuntu, Debian and Fedora with their desktops; Windows 11.
-- Systems from their own sources (Apple, the distros, Microsoft), pinned by SHA-256.
-- Throwaway clones of a VM, for tests that need a clean system each time.
-- The screen's windows and buttons by name, so an agent clicks by name, not by pixel.
-- macOS permissions (Accessibility, Screen Recording...) for the app, with no clicks.
-- One binary in Rust: no UTM, no AppleScript.
+```sh
+brew install vladkens/tap/trivm
+trivm create ubuntu-24.04          # Ubuntu with Xfce, ready in about 3 minutes
+trivm shot ubuntu-24.04 shot.png   # a screenshot, for the agent to look at
+```
 
-Requires a Mac with Apple silicon on macOS 27; Windows also needs `brew install qemu swtpm wimlib`.
+## 🌟 Features
 
-## Install
+- 🖥️ **macOS, Linux and Windows** on one Mac: macOS 15, 26, 27, Ubuntu, Debian, Fedora, Windows 11
+- 📦 Each system from its vendor's own images, pinned by SHA-256, set up with no clicks
+- 🖱️ **Buttons by name** on all three systems, Wayland too: click `Settings`, not a pixel
+- 🔐 **macOS permissions** (Accessibility, Screen Recording...) for your app, with no clicks
+- 🎙️ A microphone in the guest fed from an audio file, for voice and dictation apps
+- ⌨️ Screenshots, clicks, typing and keys held down, as for a hold-to-talk hotkey
+- 🧪 **Throwaway clones** made in a second, for a clean system in every test
+- 🦀 One binary in Rust: no UTM, no AppleScript
+
+Requires a Mac with Apple silicon on macOS 27; Windows guests also need
+`brew install qemu swtpm wimlib`.
+
+## 📥 Installation
+
+```sh
+brew install vladkens/tap/trivm
+```
+
+Or from the sources:
 
 ```sh
 cargo install --git https://github.com/vladkens/trivm
@@ -31,38 +47,50 @@ cargo install --git https://github.com/vladkens/trivm
 
 trivm signs itself ad hoc with the virtualization entitlement the first time it runs a VM.
 
-## Use
+## 🚀 Usage
 
 ```sh
-trivm create macos-27        # downloads 25 GB once, installs, starts: about 20 minutes
-trivm create ubuntu-24.04    # about 3 minutes
-trivm create windows-11      # about 25 minutes
-trivm list
-
+trivm create macos-27                       # downloads 25 GB once: about 20 minutes
 trivm cp ./MyApp.dmg macos-27:/tmp/
-trivm exec macos-27 'hdiutil attach /tmp/MyApp.dmg && cp -R /Volumes/MyApp/MyApp.app /Applications/'
-trivm exec macos-27 'desktop /Applications/MyApp.app'   # on the desktop, not in SSH
+trivm exec macos-27 'desktop /Applications/MyApp.app'   # start an app on the desktop
 
-trivm shot macos-27 shot.png
-trivm click macos-27 800 450
-trivm type macos-27 'hello'
-trivm key macos-27 cmd+q
-
-trivm os grant macos-27 /Applications/MyApp.app   # macOS permissions, no Allow clicked
-trivm ui macos-27 --app MyApp                     # its windows and buttons, by name
+trivm ui macos-27 --app MyApp               # its windows and buttons, by name
 trivm click macos-27 --name Settings
+trivm type macos-27 'hello'
+trivm shot macos-27 shot.png
 
-trivm run macos-27 -- sh test.sh   # on a throwaway clone, its name in TRIVM_VM
-trivm open macos-27
-trivm stop macos-27
+trivm run macos-27 -- sh test.sh            # on a throwaway clone
+trivm open macos-27                         # look at it in a window
 ```
 
-`trivm --help` lists the systems and all commands. The guest's user is `user`, password `1234`.
+`trivm help` lists the commands, `trivm help <command>` explains one. The guest's user is `user`,
+password `1234`.
 
-Files, by the XDG Base Directory spec: each VM's settings in `~/.config/trivm/<vm>.conf`, its
-disks in `~/.local/share/trivm`, downloads in `~/.cache/trivm`, logs and sockets in
-`~/.local/state/trivm`.
+## 🖥️ Systems
 
-## License
+- `macos-27`, `macos-26`, `macos-15`: from Apple's restore images, 25 GB downloaded once
+- `ubuntu-24.04` and `fedora-45` with Xfce, `debian-13` with GNOME, `ubuntu-22.04` with KDE
+- `ubuntu-26.04-gnome` and `ubuntu-26.04-kde`: GNOME and KDE Plasma on Wayland
+- `ubuntu-24.04-cinnamon`: Linux Mint 22.3's desktop on Ubuntu 24.04
+- `windows-11`: installed unattended from Microsoft's image
 
-MIT
+`ui` and `click --name` work on all of them but `ubuntu-22.04`.
+
+## ⚖️ Compared to Lume, Tart and Lima
+
+[Lume](https://cua.ai/docs/lume) and [Tart](https://tart.run) run macOS and Linux VMs on Apple
+silicon too: Lume for AI agents, with an HTTP API, MCP and ready images; Tart for CI, with images
+in an OCI registry. [Lima](https://lima-vm.io) runs Linux VMs, and macOS ones since 2.1. trivm is
+made for testing desktop apps:
+
+- Windows 11 too, beside macOS and Linux, each with one command
+- Clicks by an element's name on all three systems, Wayland too
+- macOS permissions with no clicks, a microphone fed from a file, throwaway clones
+
+## 🤝 Contributing
+
+Pull requests are welcome, including ones made with agents: point yours at [agents.md](agents.md).
+
+## 📝 License
+
+Distributed under the [MIT License](LICENSE).
