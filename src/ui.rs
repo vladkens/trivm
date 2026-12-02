@@ -5,6 +5,7 @@
 //! `click --name` clicks one. On Wayland the compositor says where the windows are: trivm's GNOME
 //! Shell extension, a KWin script. Linux's tray icons and their menus come from D-Bus.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::io::Write;
 use std::process::Stdio;
@@ -225,6 +226,21 @@ if (w) {
     workspace.activeWindow = w;
 }
 console.info(MARK + !!w);
+"#;
+
+/// `hyprctl` for the session's Hyprland, its instance as the user's systemd has it.
+const HYPRLAND_ENV: &str = r#"HYPRLAND_INSTANCE_SIGNATURE=$(systemctl --user show-environment | sed -n 's/^HYPRLAND_INSTANCE_SIGNATURE=//p')
+export HYPRLAND_INSTANCE_SIGNATURE
+"#;
+
+/// Hyprland's clients, focused window and monitors as a JSON array.
+const HYPRLAND_LIST: &str = r#"printf '['
+hyprctl -j clients
+printf ','
+hyprctl -j activewindow
+printf ','
+hyprctl -j monitors
+printf ']'
 "#;
 
 /// Puts agent-desktop, its archive on stdin, in the guest.
@@ -619,20 +635,75 @@ impl Shown {
 fn compositor(vm: &Vm, desktop: Desktop) -> io::Result<Vec<Shown>> {
   let text = match desktop {
     Desktop::GnomeWayland => gnome(vm, "List")?.str().to_string(),
+    Desktop::Hyprland => ssh::output(vm, &format!("{HYPRLAND_ENV}{HYPRLAND_LIST}"))?,
     _ => kwin(vm, KWIN_LIST)?,
   };
 
-  let Some(list) = Json::parse(&text) else {
-    return Err(bad(format!("the compositor's windows in {}: {text:?}", vm.name)));
+  let list = match desktop {
+    Desktop::Hyprland => Json::parse(&text).and_then(|x| hyprland(&x)),
+    _ => Json::parse(&text).map(|x| x.items().iter().map(Shown::parse).collect()),
   };
 
-  Ok(list.items().iter().map(Shown::parse).collect())
+  list.ok_or_else(|| bad(format!("the compositor's windows in {}: {text:?}", vm.name)))
+}
+
+/// Hyprland's windows from `HYPRLAND_LIST`, top to bottom as drawn: a special workspace's, pinned,
+/// floating and fullscreen, tiled, each the last listed (raised) first. A window's place is its
+/// surface's, the border out; hyprctl lists no popups and no window's parent.
+fn hyprland(all: &Json) -> Option<Vec<Shown>> {
+  let [clients, active, monitors] = all.items() else { return None };
+  let workspace = |x: &Json| x.get("id").num().filter(|&x| x != 0.0);
+  let current: Vec<f64> = monitors
+    .items()
+    .iter()
+    .flat_map(|m| [workspace(m.get("activeWorkspace")), workspace(m.get("specialWorkspace"))])
+    .flatten()
+    .collect();
+
+  let mut list: Vec<(usize, &Json)> = clients.items().iter().enumerate().collect();
+  list.sort_by_key(|(i, c)| {
+    let special = c.get("workspace").get("id").num().is_some_and(|x| x < 0.0);
+    let fullscreen = c.get("fullscreen").num().is_some_and(|x| x != 0.0);
+    let floating = c.get("floating").bool() || fullscreen;
+    (!special, !c.get("pinned").bool(), !floating, Reverse(*i))
+  });
+
+  let shown = |c: &Json| {
+    let on = workspace(c.get("workspace")).is_some_and(|x| current.contains(&x));
+    c.get("mapped").bool() && !c.get("hidden").bool() && on
+  };
+
+  let window = |(_, c): &(usize, &Json)| {
+    let n = |k: &str, i: usize| c.get(k).items().get(i).and_then(Json::num).unwrap_or(0.0);
+    let rect = [n("at", 0), n("at", 1), n("size", 0), n("size", 1)];
+    let id = c.get("address").str().to_string();
+    Shown {
+      focused: !id.is_empty() && id == active.get("address").str(),
+      id,
+      pid: c.get("pid").num(),
+      title: c.get("title").str().into(),
+      frame: rect,
+      client: rect,
+      popup: false,
+      shown: shown(c),
+      owner: String::new(),
+    }
+  };
+
+  Some(list.iter().map(window).collect())
 }
 
 /// The window `id` of the Wayland compositor raised with the focus.
 fn activate(vm: &Vm, desktop: Desktop, id: &str) -> io::Result<()> {
   let raised = match desktop {
     Desktop::GnomeWayland => gnome(vm, &format!("Activate t {}", ssh::quote(id)))?.bool(),
+    // Hyprland's focus doesn't raise a floating window.
+    Desktop::Hyprland => {
+      let (at, top) =
+        (ssh::quote(&format!("address:{id}")), ssh::quote(&format!("top,address:{id}")));
+      let line = format!("hyprctl dispatch focuswindow {at}; hyprctl dispatch alterzorder {top}");
+      ssh::output(vm, &format!("{HYPRLAND_ENV}{line}"))? == "ok\nok"
+    }
     _ => kwin(vm, &format!("const ID = {};\n{KWIN_RAISE}", json_str(id)))? == "true",
   };
 
@@ -1897,6 +1968,50 @@ _NET_WM_NAME:  not found."#;
     let lines: Vec<String> = all.iter().map(|c| format!("{} {}", c.id, c.window.line())).collect();
     assert_eq!(lines[1], r#"{55} window "~ : bash — Konsole" 544,291 911x496"#);
     assert_eq!(lines.len(), 4);
+  }
+
+  /// `HYPRLAND_LIST`'s output, cut down: a pinned window, a tiled foot, a floating Konsole under a
+  /// fullscreen window under a floating Dolphin, Konsole focused, a window on another workspace
+  /// and one on the open special workspace.
+  const HYPRCTL: &str = r#"[[
+    {"address":"0xe","mapped":true,"hidden":false,"at":[10,10],"size":[200,100],"workspace":{"id":1},"floating":true,"pinned":true,"fullscreen":0,"title":"pinned","pid":9600},
+    {"address":"0xa","mapped":true,"hidden":false,"at":[21,21],"size":[933,1038],"workspace":{"id":1},"floating":false,"pinned":false,"fullscreen":0,"title":"foot","pid":9716},
+    {"address":"0xb","mapped":true,"hidden":false,"at":[250,150],"size":[1000,700],"workspace":{"id":1},"floating":true,"pinned":false,"fullscreen":0,"title":"~ : bash — Konsole","pid":9774},
+    {"address":"0xf","mapped":true,"hidden":false,"at":[0,0],"size":[1920,1080],"workspace":{"id":1},"floating":false,"pinned":false,"fullscreen":2,"title":"full","pid":9800},
+    {"address":"0xc","mapped":true,"hidden":false,"at":[300,200],"size":[900,600],"workspace":{"id":1},"floating":true,"pinned":false,"fullscreen":0,"title":"Home — Dolphin","pid":9879},
+    {"address":"0xd","mapped":true,"hidden":false,"at":[0,0],"size":[500,500],"workspace":{"id":2},"floating":true,"pinned":false,"fullscreen":0,"title":"elsewhere","pid":9900},
+    {"address":"0x10","mapped":true,"hidden":false,"at":[50,50],"size":[1820,980],"workspace":{"id":-98},"floating":false,"pinned":false,"fullscreen":0,"title":"special","pid":9950}
+  ],{"address":"0xb","title":"~ : bash — Konsole"},[
+    {"id":0,"activeWorkspace":{"id":1,"name":"1"},"specialWorkspace":{"id":-98,"name":"special:special"}}
+  ]]"#;
+
+  #[test]
+  fn hyprland_windows() {
+    let screen = hyprland(&Json::parse(HYPRCTL).unwrap()).unwrap();
+    let ids: Vec<(&str, bool, bool)> =
+      screen.iter().map(|s| (s.id.as_str(), s.shown, s.focused)).collect();
+    let want = [
+      ("0x10", true, false),
+      ("0xe", true, false),
+      ("0xd", false, false),
+      ("0xc", true, false),
+      ("0xf", true, false),
+      ("0xb", true, true),
+      ("0xa", true, false),
+    ];
+    assert_eq!(ids, want);
+    assert_eq!(
+      (screen[3].frame, screen[3].client),
+      ([300.0, 200.0, 900.0, 600.0], screen[3].frame)
+    );
+    assert_eq!((screen[3].pid, screen[3].title.as_str()), (Some(9879.0), "Home — Dolphin"));
+
+    let (active, all) = clients(&screen);
+    let lines: Vec<String> = all.iter().map(|c| c.window.line()).collect();
+    assert_eq!(active, "0xb");
+    assert_eq!(lines[2], r#"window "Home — Dolphin" 300,200 900x600"#);
+    assert_eq!(lines.len(), 6);
+    assert!(hyprland(&Json::parse("[[],{}]").unwrap()).is_none());
   }
 
   /// GTK 4's Files on Wayland, cut down: its window and open main menu as trivm's GNOME Shell

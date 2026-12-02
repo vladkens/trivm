@@ -47,12 +47,14 @@ pub enum Desktop {
   GnomeWayland,
   /// KDE Plasma 6 with SDDM, on Wayland.
   PlasmaWayland,
+  /// Hyprland with SDDM, on Wayland.
+  Hyprland,
 }
 
 impl Desktop {
   /// Whether it is on Wayland, where an app doesn't know where its windows are.
   pub fn wayland(self) -> bool {
-    matches!(self, Desktop::GnomeWayland | Desktop::PlasmaWayland)
+    matches!(self, Desktop::GnomeWayland | Desktop::PlasmaWayland | Desktop::Hyprland)
   }
 }
 
@@ -139,6 +141,25 @@ pub const SYSTEMS: &[System] = &[
       "sddm-theme-breeze",
       "konsole",
       "x11-utils",
+    ],
+  ),
+  // Hyprland's portal for its GlobalShortcuts, GTK's for the rest; SDDM's own Maya theme, or apt
+  // picks one with its desktop. PipeWire and `pactl` for `mic`.
+  System::linux(
+    "ubuntu-26.04-hyprland",
+    "https://cloud-images.ubuntu.com/releases/resolute/release-20261108/ubuntu-26.04-server-cloudimg-arm64.img",
+    "cf3b8472b84e7de37cdc2d2e9a9bf82b3edf0ab97113a1422eff048f26688e2f",
+    Desktop::Hyprland,
+    &[
+      "hyprland",
+      "xdg-desktop-portal-hyprland",
+      "xdg-desktop-portal-gtk",
+      "sddm",
+      "sddm-theme-maya",
+      "foot",
+      "at-spi2-core",
+      "pipewire-audio",
+      "pulseaudio-utils",
     ],
   ),
   System::linux(
@@ -853,6 +874,7 @@ fn user_data(sys: &System, key: &str, tz: &str) -> String {
       ("gdm3", [GNOME_WAYLAND, DCONF, &gnome_extension()].concat(), [GNOME_RUN, NM_UBUNTU].concat())
     }
     Desktop::PlasmaWayland => ("sddm", PLASMA_WAYLAND.to_string(), NM_UBUNTU.to_string()),
+    Desktop::Hyprland => ("sddm", HYPRLAND.to_string(), HYPRLAND_RUN.to_string()),
     Desktop::Own => ("", String::new(), String::new()),
   };
 
@@ -1096,6 +1118,57 @@ const PLASMA_WAYLAND: &str = r#"  - path: /etc/sddm.conf.d/50-trivm.conf
       AutoSuspendAction=0
 "#;
 
+/// SDDM logs in to Hyprland, again after a logout, as no greeter can show here. Hyprland's config
+/// in `/etc/xdg`: scale 1 (it picks 2), no animations or blur (llvmpipe), no warps (the VM's tablet
+/// doesn't see them), no nags; the session's environment to the user's systemd, for `desktop`.
+const HYPRLAND: &str = r#"  - path: /etc/sddm.conf.d/50-trivm.conf
+    content: |
+      [Autologin]
+      User={user}
+      Session=hyprland
+      Relogin=true
+      [Theme]
+      Current=maya
+  - path: /etc/xdg/hypr/hyprland.conf
+    content: |
+      monitor = , preferred, auto, 1
+      env = QT_ACCESSIBILITY,1
+      exec-once = dbus-update-activation-environment --systemd --all
+      animations {
+        enabled = false
+      }
+      decoration {
+        blur {
+          enabled = false
+        }
+        shadow {
+          enabled = false
+        }
+      }
+      misc {
+        disable_hyprland_logo = true
+        disable_splash_rendering = true
+        disable_hyprland_guiutils_check = true
+        background_color = 0xffd0d0d0
+      }
+      ecosystem {
+        no_update_news = true
+        no_donation_nag = true
+      }
+      cursor {
+        no_warps = true
+      }
+      bind = SUPER, Q, exec, foot
+      bind = SUPER, C, killactive
+      bind = SUPER, V, togglefloating
+      bind = SUPER, M, exit
+"#;
+
+/// PipeWire's sockets, which the user's systemd, up since trivm's first SSH login, would load only
+/// at the next boot: the first session's apps have sound too.
+const HYPRLAND_RUN: &str = r#"  - [sh, -c, "systemctl --user -M {user}@ daemon-reload && systemctl --user -M {user}@ start sockets.target || true"]
+"#;
+
 /// LightDM logs in to Cinnamon, its greeter Mint's slick-greeter, which sets itself as the greeter;
 /// Cinnamon's screen saver, which locks, and its power manager, which blanks, off for every user.
 const CINNAMON: &str = r#"  - path: /etc/lightdm/lightdm.conf.d/50-trivm.conf
@@ -1336,6 +1409,7 @@ pub fn desktop(vm: &Vm) -> io::Result<()> {
     (_, Desktop::Gnome | Desktop::GnomeWayland) => "gnome-shell",
     (_, Desktop::Cinnamon) => "cinnamon nemo-desktop",
     (_, Desktop::PlasmaWayland) => "kwin_wayland plasmashell",
+    (_, Desktop::Hyprland) => "Hyprland",
     _ => "",
   };
 
@@ -1481,6 +1555,7 @@ mod tests {
         Desktop::Cinnamon => ("lightdm", "autologin-session=cinnamon\n", true),
         Desktop::GnomeWayland => ("gdm3", "AutomaticLogin=user\n", true),
         Desktop::PlasmaWayland => ("sddm", "[Autologin]\n      User=user\n", true),
+        Desktop::Hyprland => ("sddm", "User=user\n      Session=hyprland\n", false),
         Desktop::Own => unreachable!(),
       };
 
@@ -1500,6 +1575,10 @@ mod tests {
       let wayland = sys.desktop == Desktop::GnomeWayland;
       assert_eq!(text.contains(extension), wayland, "{}", sys.name);
       assert_eq!(text.contains("enabled-extensions=['trivm@vladkens.github.io']\n"), wayland);
+      let hyprland = sys.desktop == Desktop::Hyprland;
+      assert_eq!(text.contains("path: /etc/xdg/hypr/hyprland.conf\n"), hyprland, "{}", sys.name);
+      assert_eq!(text.contains("--systemd --all\n"), hyprland, "{}", sys.name);
+      assert_eq!(text.contains("-M user@ start sockets.target"), hyprland, "{}", sys.name);
     }
 
     // The extension as GNOME Shell reads it, out of the seed's YAML.

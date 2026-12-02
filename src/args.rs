@@ -40,6 +40,7 @@ The desktop:
 
 Systems: macos-27 macos-26 macos-15 windows-11 debian-13 fedora-45 ubuntu-22.04
   ubuntu-24.04 ubuntu-24.04-cinnamon ubuntu-26.04-gnome ubuntu-26.04-kde
+  ubuntu-26.04-hyprland
 Details: trivm help <command>
 Docs: ",
   env!("CARGO_PKG_REPOSITORY"),
@@ -57,9 +58,9 @@ Usage: trivm create <system> [--name <vm>] [--cpus <n>] [--memory <GiB>]
 
 Install a system unattended and start it; systems: macos-27, macos-26,
 macos-15, ubuntu-24.04, ubuntu-24.04-cinnamon (Linux Mint 22.3's desktop, built
-at its first create), ubuntu-26.04-gnome and ubuntu-26.04-kde (on Wayland),
-ubuntu-22.04, debian-13, fedora-45, windows-11 (needs brew install qemu swtpm
-wimlib).
+at its first create), ubuntu-26.04-gnome, ubuntu-26.04-kde and
+ubuntu-26.04-hyprland (on Wayland), ubuntu-22.04, debian-13, fedora-45,
+windows-11 (needs brew install qemu swtpm wimlib).
 
 --screen: its size in points, a shot's pixels, at 1 or 2 pixels each on macOS,
 1 on Linux and Windows; 1600x900@2 on macOS and 1920x1080 on the others when
