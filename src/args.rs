@@ -163,7 +163,9 @@ Usage: trivm exec <vm> [--] <cmd>...
 
 Run a command in the guest through SSH, exit with its code; one argument is a
 shell line, more are passed as they are; on Windows PowerShell 5.1, which drops
-a program's empty arguments and the double quotes in them.
+a program's empty arguments and the double quotes in them. It returns when the
+command ends, though a program it started holds its output (wl-copy serving
+the clipboard), whose later output is lost.
 
 In the command, `desktop <program> [args]` starts a program on the guest's
 desktop; on macOS launchd starts it, so it has its own grants, not sshd's; on
