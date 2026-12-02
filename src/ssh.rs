@@ -3,9 +3,12 @@
 //! `desktop` on macOS and Linux; the password for a guest's first login comes from trivm itself
 //! as `SSH_ASKPASS`.
 
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{env, fs, io, thread};
 
@@ -288,18 +291,119 @@ EOF
 }
 "#;
 
-/// `exec`'s command line: `desktop` defined, then the command.
-fn exec_line(os: Os, cmd: &[String]) -> String {
+/// `exec`'s command line: `desktop` defined, then the command, which ends with `tag`'s code.
+fn exec_line(os: Os, cmd: &[String], tag: &str) -> String {
   match os {
-    Os::Macos => format!("{MACOS_DESKTOP}{}", line(cmd)),
-    Os::Linux => format!("{LINUX_DESKTOP}{}", line(cmd)),
+    Os::Macos => format!("{MACOS_DESKTOP}{}", tagged(&line(cmd), tag)),
+    Os::Linux => format!("{LINUX_DESKTOP}{}", tagged(&line(cmd), tag)),
     Os::Windows => windows::line(cmd),
   }
 }
 
+/// The command in a subshell, so an `exit` in it ends only that, then its code after the tag,
+/// `\036<tag>\036`, on stdout and stderr: `printf` makes the `\036`s, so the tag is in no command
+/// line that `ps` in the command would print.
+fn tagged(line: &str, tag: &str) -> String {
+  let tag = format!(r"printf '\036%s\036%03d' {tag} $trivm_code");
+  format!("(\n{line}\n)\ntrivm_code=$?\n{tag}\n{tag} >&2\nexit $trivm_code\n")
+}
+
+/// A command through SSH, done at its tags: sshd waits for all that holds its output, such as the
+/// program `wl-copy` leaves serving the clipboard. Windows' sshd ends with its shell: no tags.
 pub fn exec(vm: &Vm, cmd: &[String]) -> io::Result<ExitStatus> {
-  let line = exec_line(vm.config.os(), cmd);
-  ssh(vm)?.arg("--").arg(remote(vm, &line)?).status()
+  let mut tag = [0u8; 8];
+  fs::File::open("/dev/urandom")?.read_exact(&mut tag)?;
+  let tag: String = tag.iter().map(|x| format!("{x:02x}")).collect();
+  let line = exec_line(vm.config.os(), cmd, &tag);
+  let mut cmd = ssh(vm)?;
+  cmd.arg("--").arg(remote(vm, &line)?);
+  ended(&mut cmd, format!("\x1e{tag}\x1e").as_bytes(), &mut io::stdout(), &mut io::stderr())
+}
+
+const SIGPIPE: i32 = 13;
+
+/// Runs `cmd` with its stdout and stderr copied to `out` and `err` up to `tag` on both, its code
+/// after it, then kills it; or to their end with no tags. A closed `out` ends it as SIGPIPE.
+fn ended(
+  cmd: &mut Command,
+  tag: &[u8],
+  out: &mut (dyn Write + Send),
+  err: &mut (dyn Write + Send),
+) -> io::Result<ExitStatus> {
+  let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+  let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+  let (tx, rx) = mpsc::channel();
+  thread::scope(|s| {
+    let tx2 = tx.clone();
+    s.spawn(move || tx.send(stdout.map_or(Ok(None), |x| copy_to_tag(x, out, tag))));
+    s.spawn(move || tx2.send(stderr.map_or(Ok(None), |x| copy_to_tag(x, err, tag))));
+
+    // A side that fails ends the other with the command.
+    let (mut code, mut tags, mut failed) = (0, 0, None);
+    for x in rx.iter().take(2) {
+      match x {
+        Ok(Some(x)) => (code, tags) = (x, tags + 1),
+        Ok(None) => {}
+        Err(e) => {
+          let _ = child.kill();
+          failed = Some(e);
+        }
+      }
+    }
+
+    if tags == 2 || failed.is_some() {
+      let _ = child.kill();
+      let _ = child.wait();
+    }
+
+    match failed {
+      Some(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(ExitStatus::from_raw(SIGPIPE)),
+      Some(e) => Err(e),
+      None if tags == 2 => Ok(ExitStatus::from_raw(code << 8)),
+      None => child.wait(),
+    }
+  })
+}
+
+/// Copies `from` to `to` up to `tag` and the 3 digits after it, returned as the code; or to the
+/// end of `from`, returning none.
+fn copy_to_tag(mut from: impl Read, to: &mut dyn Write, tag: &[u8]) -> io::Result<Option<i32>> {
+  let (mut buf, mut chunk) = (Vec::new(), [0u8; 8192]);
+  loop {
+    let n = match from.read(&mut chunk) {
+      Ok(n) => n,
+      Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+      Err(e) => return Err(e),
+    };
+
+    if n == 0 {
+      to.write_all(&buf)?;
+      to.flush()?;
+      return Ok(None);
+    }
+
+    buf.extend_from_slice(&chunk[..n]);
+    let at = buf.windows(tag.len()).position(|x| x == tag);
+    let code = at.and_then(|at| buf.get(at + tag.len()..at + tag.len() + 3));
+    if let (Some(at), Some(code)) = (at, code) {
+      let code = std::str::from_utf8(code).ok().and_then(|x| x.parse().ok()).unwrap_or(1);
+      to.write_all(&buf[..at])?;
+      to.flush()?;
+      return Ok(Some(code));
+    }
+
+    // What may be the tag's start stays until the next read tells.
+    let keep = match at {
+      Some(at) => buf.len() - at,
+      None => {
+        (1..tag.len().min(buf.len() + 1)).rev().find(|&x| buf.ends_with(&tag[..x])).unwrap_or(0)
+      }
+    };
+
+    to.write_all(&buf[..buf.len() - keep])?;
+    to.flush()?;
+    buf.drain(..buf.len() - keep);
+  }
 }
 
 /// A shell script's output, which must succeed.
@@ -418,7 +522,6 @@ pub fn with_password(vm: &Vm, script: &str, timeout: Duration) -> io::Result<()>
 
       let mut child = cmd.spawn()?;
       if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
         let _ = writeln!(stdin, "{}", vm::PASSWORD);
       }
 
@@ -452,16 +555,65 @@ mod tests {
     assert_eq!(quote(""), "''");
   }
 
+  /// `exec`'s line run by `shell` on the host, as the guest runs it: its stdout, stderr and code.
+  fn exec_in(shell: &str, os: Os, cmd: &str) -> (String, String, Option<i32>) {
+    let line = exec_line(os, &[cmd.to_string()], "0123abcd");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut sh = Command::new(shell);
+    let status = ended(sh.args(["-c", &line]), b"\x1e0123abcd\x1e", &mut out, &mut err).unwrap();
+    let text = |x: Vec<u8>| String::from_utf8_lossy(&x).into_owned();
+    (text(out), text(err), status.code())
+  }
+
   #[test]
   fn desktop() {
     // Each system's `desktop` in its shell, refusing no program and a missing one.
-    let cmd = vec!["desktop; echo $?; desktop /nope 2>&1; echo $?".to_string()];
+    let cmd = "desktop; echo $?; desktop /nope 2>&1; echo $?";
     for (shell, os) in [("zsh", Os::Macos), ("bash", Os::Linux)] {
-      let line = exec_line(os, &cmd);
-      assert!(line.ends_with(&format!("}}\n{}", cmd[0])));
-      let out = Command::new(shell).args(["-c", &line]).output().unwrap();
-      let out = String::from_utf8_lossy(&out.stdout);
+      let (out, _, _) = exec_in(shell, os, cmd);
       assert_eq!(out, "2\ndesktop: no program /nope\n127\n", "{shell}");
+    }
+  }
+
+  #[test]
+  fn ends() {
+    // An `exit`, output with no newline and a `\036` in it, and a program left holding the output:
+    // the command ends with its own code, not when that program ends.
+    let cmd = "printf 'a\\036b'; printf x >&2; sleep 9 & exit 3";
+    for (shell, os) in [("zsh", Os::Macos), ("bash", Os::Linux)] {
+      let start = Instant::now();
+      let res = exec_in(shell, os, cmd);
+      assert!(start.elapsed() < Duration::from_secs(5), "{shell}");
+      assert_eq!(res, ("a\x1eb".to_string(), "x".to_string(), Some(3)), "{shell}");
+    }
+  }
+
+  #[test]
+  fn tags() {
+    // A byte a read, so the tag comes in pieces.
+    struct Slow<'a>(&'a [u8]);
+    impl Read for Slow<'_> {
+      fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some((x, rest)) = self.0.split_first() else { return Ok(0) };
+        (buf[0], self.0) = (*x, rest);
+        Ok(1)
+      }
+    }
+
+    let tag = b"\x1etag\x1e";
+    let cases: &[(&[u8], &[u8], Option<i32>)] = &[
+      (b"ab\x1etag\x1e007more", b"ab", Some(7)),
+      (b"\x1etag\x1e255", b"", Some(255)),
+      (b"a\x1eta\x1etag\x1e", b"a\x1eta\x1etag\x1e", None),
+      (b"\x1eta", b"\x1eta", None),
+    ];
+    for (input, want, code) in cases {
+      let mut out = Vec::new();
+      assert_eq!(copy_to_tag(Slow(input), &mut out, tag).unwrap(), *code);
+      assert_eq!(out, *want);
+      let mut out = Vec::new();
+      assert_eq!(copy_to_tag(*input, &mut out, tag).unwrap(), *code);
+      assert_eq!(out, *want);
     }
   }
 
