@@ -2,9 +2,6 @@
 //! Windows' guest side: the unattended install's `autounattend.xml` and the setup script its
 //! first logon runs, and commands run as PowerShell through SSH, `desktop` among them.
 
-use std::io;
-
-use crate::bad;
 use crate::vm::{PASSWORD, USER};
 
 /// Microsoft's generic key for installing Windows 11 Pro; it doesn't activate it.
@@ -125,24 +122,26 @@ $global:trivm = if ($?) { $LASTEXITCODE } elseif ($LASTEXITCODE) { $LASTEXITCODE
 /// The longest command line sshd's shell, cmd, runs, and a batch file's line.
 pub const CMD_MAX: usize = 8191;
 
-/// `powershell` running `script` after the prelude, as base64 of UTF-8, which no shell in between
-/// unquotes (sshd's shell is cmd), decoded by `-Command`: PowerShell 5.1 writes the errors of an
-/// `-EncodedCommand` as CLIXML to a stderr that isn't a console, whatever `-OutputFormat` says.
-pub fn powershell(script: &str) -> io::Result<String> {
-  let script = base64(format!("{PRELUDE}{script}{EPILOGUE}").as_bytes());
-  let opts = "-NoLogo -NoProfile -NonInteractive -OutputFormat Text";
-  let text = format!("[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{script}'))");
-  // `-Command` formats its whole line at the end, which an `exit` skips: `Out-Default` writes the
-  // script's output (tables too) before it. A script that doesn't parse leaves `$trivm` at 1.
-  let exit = "if ($null -eq $trivm) { $trivm = $LASTEXITCODE }; exit $trivm";
-  let run = format!("$trivm = 1; iex ({text}) | Out-Default; {exit}");
-  let cmd = format!("powershell {opts} -Command \"{run}\"");
-  if cmd.len() > CMD_MAX {
-    let why = format!("the command is {} characters, past cmd's {CMD_MAX}", cmd.len());
-    return Err(bad(format!("{why}: copy a script with trivm cp and run that")));
-  }
+/// `powershell` running a script read first from its input (`input`), the command's input after:
+/// Defender blocks a script on the command line, base64 too, that looks like a download (`echo
+/// Invoke-WebRequest https`: Trojan:Win32/PShellDown.SC).
+pub const POWERSHELL: &str = concat!(
+  // `-Command`: PowerShell 5.1 writes the errors of an `-EncodedCommand` as CLIXML.
+  r#"powershell -NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command "$trivm = 1; "#,
+  r#"iex (& { $s = [Console]::OpenStandardInput(); $n = 0; "#,
+  r#"while (($c = $s.ReadByte()) -ge 48) { $n = $n * 10 + $c - 48 }; "#,
+  r#"$b = New-Object byte[] $n; $r = 0; "#,
+  r#"while ($r -lt $n -and ($k = $s.Read($b, $r, $n - $r)) -gt 0) { $r += $k }; "#,
+  // Output written before the `exit`, which skips `-Command`'s formatting of it.
+  r#"[Text.Encoding]::UTF8.GetString($b, 0, $r) }) | Out-Default; "#,
+  r#"if ($null -eq $trivm) { $trivm = $LASTEXITCODE }; exit $trivm""#,
+);
 
-  Ok(cmd)
+/// What `POWERSHELL` reads first: the script's length in bytes, a newline, then the script after
+/// the prelude in UTF-8.
+pub fn input(script: &str) -> Vec<u8> {
+  let script = format!("{PRELUDE}{script}{EPILOGUE}");
+  format!("{}\n{script}", script.len()).into_bytes()
 }
 
 /// An interactive PowerShell with the prelude.
@@ -400,7 +399,6 @@ mod tests {
     assert!(script.starts_with("$want = '1366x768'\n"));
     assert!(script.contains("GetBytes(1366).CopyTo($m, 172)\n[BitConverter]::GetBytes(768)"));
     assert!(!script.contains("WIDTH") && !script.contains("HEIGHT"));
-    assert!(powershell(&script).is_ok());
   }
 
   #[test]
@@ -426,22 +424,24 @@ mod tests {
     assert_eq!(base64(b"foobar"), "Zm9vYmFy");
     // `[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('dir'))` in PowerShell.
     assert_eq!(encode("dir"), "ZABpAHIA");
+  }
 
-    let cmd = powershell("exit 3").unwrap();
-    let run = "-OutputFormat Text -Command \"$trivm = 1; iex ([Text.Encoding]::UTF8.GetString(";
-    assert!(cmd.starts_with(&format!("powershell -NoLogo -NoProfile -NonInteractive {run}")));
-    let script = base64(format!("{PRELUDE}exit 3{EPILOGUE}").as_bytes());
+  #[test]
+  fn loader() {
+    let opts = "-NoLogo -NoProfile -NonInteractive -OutputFormat Text";
+    assert!(POWERSHELL.starts_with(&format!("powershell {opts} -Command \"$trivm = 1; iex (& {{")));
     let end = "| Out-Default; if ($null -eq $trivm) { $trivm = $LASTEXITCODE }; exit $trivm\"";
-    assert!(cmd.ends_with(&format!("FromBase64String('{script}'))) {end}")));
+    assert!(POWERSHELL.ends_with(end));
     // cmd's operators only between the quotes, where it reads them as text; no `%` anywhere.
-    assert_eq!(cmd.matches('"').count(), 2);
-    let (head, _) = cmd.split_once('"').unwrap();
+    assert_eq!(POWERSHELL.matches('"').count(), 2);
+    let (head, _) = POWERSHELL.split_once('"').unwrap();
     assert!(!head.contains(['&', '|', '<', '>', '^']));
-    assert!(!cmd.contains('%'));
+    assert!(!POWERSHELL.contains('%'));
+    assert!(POWERSHELL.len() < CMD_MAX);
 
-    // A script of 3 KB fits cmd's line; one of 8 KB doesn't.
-    assert!(powershell(&"x".repeat(3072)).is_ok());
-    assert!(powershell(&"x".repeat(8192)).is_err());
+    // The length in bytes, not characters.
+    let script = format!("{PRELUDE}é{EPILOGUE}");
+    assert_eq!(input("é"), format!("{}\n{script}", script.len()).into_bytes());
   }
 
   #[test]

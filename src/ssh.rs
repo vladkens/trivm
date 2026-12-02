@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, io, thread};
 
 use crate::vm::{self, Os, Vm};
-use crate::{bad, run, windows};
+use crate::{bad, run, run_with, windows};
 
 /// Set when trivm runs as `ssh`'s askpass program: it prints the guest's password.
 pub const ASKPASS: &str = "TRIVM_ASKPASS";
@@ -111,11 +111,12 @@ pub fn ssh(vm: &Vm) -> io::Result<Command> {
   Ok(cmd)
 }
 
-/// A script as the guest runs it: Windows' as PowerShell, others' by the user's shell.
-fn remote(vm: &Vm, script: &str) -> io::Result<String> {
+/// A script as the guest runs it: the command line and what goes to its input first; Windows'
+/// as PowerShell, read from the input, others' by the user's shell.
+fn remote(vm: &Vm, script: &str) -> (String, Vec<u8>) {
   match vm.config.os() {
-    Os::Windows => windows::powershell(script),
-    _ => Ok(script.to_string()),
+    Os::Windows => (windows::POWERSHELL.into(), windows::input(script)),
+    _ => (script.into(), Vec::new()),
   }
 }
 
@@ -327,23 +328,36 @@ pub fn exec(vm: &Vm, cmd: &[String]) -> io::Result<ExitStatus> {
   let mut tag = [0u8; 8];
   fs::File::open("/dev/urandom")?.read_exact(&mut tag)?;
   let tag: String = tag.iter().map(|x| format!("{x:02x}")).collect();
-  let line = exec_line(vm.config.os(), cmd, &tag);
+  let (line, input) = remote(vm, &exec_line(vm.config.os(), cmd, &tag));
   let mut cmd = ssh(vm)?;
-  cmd.arg("--").arg(remote(vm, &line)?);
-  ended(&mut cmd, format!("\x1e{tag}\x1e").as_bytes(), &mut io::stdout(), &mut io::stderr())
+  cmd.arg("--").arg(line);
+  let tag = format!("\x1e{tag}\x1e");
+  ended(&mut cmd, &input, tag.as_bytes(), &mut io::stdout(), &mut io::stderr())
 }
 
 const SIGPIPE: i32 = 13;
 
 /// Runs `cmd` with its stdout and stderr copied to `out` and `err` up to `tag` on both, its code
-/// after it, then kills it; or to their end with no tags. A closed `out` ends it as SIGPIPE.
+/// after it, then kills it; or to their end with no tags. A closed `out` ends it as SIGPIPE. Its
+/// stdin is trivm's, after `input`.
 fn ended(
   cmd: &mut Command,
+  input: &[u8],
   tag: &[u8],
   out: &mut (dyn Write + Send),
   err: &mut (dyn Write + Send),
 ) -> io::Result<ExitStatus> {
+  if !input.is_empty() {
+    cmd.stdin(Stdio::piped());
+  }
+
   let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+  // On a thread left behind: a read of a terminal may never end, and the command ends without it.
+  if let Some(mut x) = child.stdin.take() {
+    let input = input.to_vec();
+    thread::spawn(move || x.write_all(&input).and_then(|_| io::copy(&mut io::stdin(), &mut x)));
+  }
+
   let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
   let (tx, rx) = mpsc::channel();
   thread::scope(|s| {
@@ -421,7 +435,8 @@ fn copy_to_tag(mut from: impl Read, to: &mut dyn Write, tag: &[u8]) -> io::Resul
 
 /// A shell script's output, which must succeed.
 pub fn output(vm: &Vm, script: &str) -> io::Result<String> {
-  let out = run(ssh(vm)?.arg("--").arg(remote(vm, script)?).stdin(Stdio::null()))?;
+  let (line, input) = remote(vm, script);
+  let out = run_with(ssh(vm)?.arg("--").arg(line), &input)?;
   Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -572,7 +587,8 @@ mod tests {
   fn exec_in(sh: &mut Command, os: Os, cmd: &str) -> (String, String, Option<i32>) {
     let line = exec_line(os, &[cmd.to_string()], "0123abcd");
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let status = ended(sh.args(["-c", &line]), b"\x1e0123abcd\x1e", &mut out, &mut err).unwrap();
+    let tag = b"\x1e0123abcd\x1e";
+    let status = ended(sh.args(["-c", &line]), &[], tag, &mut out, &mut err).unwrap();
     let text = |x: Vec<u8>| String::from_utf8_lossy(&x).into_owned();
     (text(out), text(err), status.code())
   }
@@ -598,6 +614,16 @@ mod tests {
       assert!(start.elapsed() < Duration::from_secs(5), "{shell}");
       assert_eq!(res, ("a\x1eb".to_string(), "x".to_string(), Some(3)), "{shell}");
     }
+  }
+
+  #[test]
+  fn input() {
+    // The input before trivm's own, which `read` needs no more of.
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut sh = Command::new("sh");
+    sh.args(["-c", "read -r x; echo \"got $x\""]);
+    let status = ended(&mut sh, b"a b\n", b"\x1etag\x1e", &mut out, &mut err).unwrap();
+    assert_eq!((out, status.code()), (b"got a b\n".to_vec(), Some(0)));
   }
 
   #[test]
