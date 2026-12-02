@@ -71,6 +71,7 @@ password `1234`.
 - `macos-27`, `macos-26`, `macos-15`: from Apple's restore images, 25 GB downloaded once
 - `ubuntu-24.04` and `fedora-45` with Xfce, `debian-13` with GNOME, `ubuntu-22.04` with KDE
 - `ubuntu-26.04-gnome` and `ubuntu-26.04-kde`: GNOME and KDE Plasma on Wayland
+- `ubuntu-26.04-hyprland`: Hyprland, the tiling Wayland compositor, with its portal
 - `ubuntu-24.04-cinnamon`: Linux Mint 22.3's desktop on Ubuntu 24.04
 - `windows-11`: installed unattended from Microsoft's image
 
