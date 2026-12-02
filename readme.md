@@ -26,6 +26,12 @@ Requires a Mac with Apple silicon on macOS 27; Windows also needs `brew install 
 ## Install
 
 ```sh
+brew install vladkens/tap/trivm
+```
+
+Or from the sources:
+
+```sh
 cargo install --git https://github.com/vladkens/trivm
 ```
 
