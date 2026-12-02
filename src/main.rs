@@ -513,11 +513,11 @@ pub fn stop(vm: &Vm, force: bool) -> io::Result<()> {
 
   if !force {
     let cmd = match vm.config.os() {
-      Os::Macos => "sudo -n shutdown -h now",
+      Os::Macos => format!("{}sudo -n shutdown -h now", system::MAC_NO_REOPEN),
       // Past the desktop's inhibitors: GNOME's session blocks a shutdown while an app has unsaved
       // work, and systemd refuses it then.
-      Os::Linux => "sudo -n systemctl poweroff -i",
-      Os::Windows => "shutdown /s /t 0",
+      Os::Linux => "sudo -n systemctl poweroff -i".into(),
+      Os::Windows => "shutdown /s /t 0".into(),
     };
 
     // Not waited for: a guest that hangs in it is still stopped after 2 minutes.
@@ -525,7 +525,7 @@ pub fn stop(vm: &Vm, force: bool) -> io::Result<()> {
     let mut child = None;
     if up {
       let mut ssh = ssh::ssh(vm)?;
-      ssh.args(["--", cmd]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+      ssh.args(["--", &cmd]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
       // Its error read as it comes, so a full pipe doesn't hold ssh up.
       child = ssh.spawn().ok().map(|mut x| {
         let err = x.stderr.take().map(|mut e| {
@@ -566,7 +566,7 @@ pub fn stop(vm: &Vm, force: bool) -> io::Result<()> {
       }
 
       if !pressed && let Some((status, err)) = child.as_mut().and_then(failed) {
-        eprintln!("{}: {cmd} failed ({status}): {err}; pressing its power button", vm.name);
+        eprintln!("{}: its shutdown failed ({status}): {err}; pressing its power button", vm.name);
         button();
         pressed = true;
       }

@@ -662,6 +662,16 @@ sudo -n defaults write /Library/Preferences/com.apple.timezone.auto Active -bool
 sudo -n ln -sf "/var/db/timezone/zoneinfo/$1" /etc/localtime
 "#;
 
+/// No app reopened at macOS's next login: the box for it in loginwindow's shutdown dialog unticked
+/// in both domains (its host's read first), the list it wrote deleted (27's file,
+/// `TALAppsToRelaunchAtLogin` before); at the setup and each `stop`, for VMs made before it.
+pub const MAC_NO_REOPEN: &str = r#"for x in '' -currentHost; do
+  defaults $x write com.apple.loginwindow TALLogoutSavesState -bool false
+done
+defaults -currentHost delete com.apple.loginwindow TALAppsToRelaunchAtLogin 2>/dev/null || true
+rm -f ~/Library/Group\ Containers/group.com.apple.loginwindow.persistent-apps/persistantApps
+"#;
+
 /// macOS 27's restart after its setup, at the boot that made the user only: a start stopped before
 /// its end may have done it.
 const MAC_MADE: &str = r#"boot=$(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\),.*/\1/')
@@ -685,7 +695,8 @@ pub fn macos_setup(vm: &Vm) -> io::Result<()> {
     format!("sh -ec {} enroll {} {USER}", ssh::quote(MAC_ENROLL), ssh::quote(&ssh::public_key()?));
   ssh::with_password(vm, &script, Duration::from_secs(1800))?;
   ssh::wait(vm, Duration::from_secs(60))?;
-  ssh::output(vm, &format!("sh -ec {} tune {}", ssh::quote(MAC_TUNE), timezone()))?;
+  let tune = format!("{MAC_TUNE}{MAC_NO_REOPEN}");
+  ssh::output(vm, &format!("sh -ec {} tune {}", ssh::quote(&tune), timezone()))?;
   if !vm.config.provisioned() {
     return Ok(());
   }

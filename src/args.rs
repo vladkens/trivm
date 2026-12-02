@@ -86,7 +86,8 @@ Start the VM in the background and wait for its desktop, unlocked.
     "\
 Usage: trivm stop <vm> [--force]
 
-Shut the VM down; --force stops it at once.
+Shut the VM down; --force stops it at once. On macOS no app reopens at the next
+login, which macOS's own dialog would have.
 ",
   ),
   (
