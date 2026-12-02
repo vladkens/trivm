@@ -1396,7 +1396,8 @@ mod tests {
     assert_eq!(find("macos-27").unwrap().os, Os::Macos);
     assert_eq!(find("windows-11").unwrap().os, Os::Windows);
     assert!(find("windows-10").is_err());
-    assert!(SYSTEMS.iter().all(|x| crate::args::HELP.contains(x.name)));
+    let create = crate::args::help(Some("create"));
+    assert!(SYSTEMS.iter().all(|x| crate::args::HELP.contains(x.name) && create.contains(x.name)));
     for x in SYSTEMS.iter().map(|x| (x.url, x.sha256)).chain([VIRTIO, OPENSSH]) {
       assert_eq!(x.1.len(), 64, "{}", x.0);
       assert!(x.1.chars().all(|x| x.is_ascii_hexdigit() && !x.is_ascii_uppercase()), "{}", x.0);

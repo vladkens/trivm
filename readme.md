@@ -57,7 +57,8 @@ trivm open macos-27
 trivm stop macos-27
 ```
 
-`trivm --help` lists the systems and all commands. The guest's user is `user`, password `1234`.
+`trivm help` lists the systems and the commands, `trivm help <command>` a command's details. The
+guest's user is `user`, password `1234`.
 
 Files, by the XDG Base Directory spec: each VM's settings in `~/.config/trivm/<vm>.conf`, its
 disks in `~/.local/share/trivm`, downloads in `~/.cache/trivm`, logs and sockets in

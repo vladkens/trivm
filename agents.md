@@ -7,8 +7,9 @@ typing; a person opens a window onto a running VM to look or use the mouse. Agen
 change end to end by following this file.
 
 Each fact has one source, which this file points to: what trivm does is `readme.md` and
-`trivm --help`, dependencies `Cargo.toml`, checks the `Makefile`, CI and releases
-`.github/workflows/main.yml`, what comes next `docs/roadmap.md`, the work under way `docs/plans/`.
+`trivm help`, each command in full `trivm help <command>`, dependencies `Cargo.toml`, checks the
+`Makefile`, CI and releases `.github/workflows/main.yml`, what comes next `docs/roadmap.md`, the
+work under way `docs/plans/`.
 
 ## Scope
 

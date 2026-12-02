@@ -59,7 +59,7 @@ fn start_cli() -> io::Result<ExitCode> {
   };
 
   match args::parse(env::args().skip(1))? {
-    Cmd::Help => print!("{}", args::HELP),
+    Cmd::Help(cmd) => print!("{}", args::help(cmd.as_deref())),
     Cmd::Version => println!("trivm {}", env!("CARGO_PKG_VERSION")),
     Cmd::Create { system, name, cpus, memory, disk, screen } => {
       system::find(&system)?;
