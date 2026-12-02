@@ -1,3 +1,22 @@
+## v0.2.0 – 2026-12-03
+
+### Features
+
+- Added `ubuntu-26.04-hyprland`, Ubuntu 26.04 with the Hyprland compositor on Wayland and its portal, logged in by itself; `ui` and `click --name` there take the windows from Hyprland (#30)
+- Added `scroll` to turn the mouse wheel at a point on Windows and Linux, and the `insert` key on Windows (#34)
+
+### Fixes
+
+- Fixed `exec` hanging when the command left a program running in the guest, such as `wl-copy` serving the clipboard: it now returns when the command ends, with its exit code (#27)
+- Fixed `exec` on Linux running outside the desktop's session: commands now get its environment (`WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, the session's D-Bus), so Wayland tools work and apps no longer fall back to X11 on Wayland (#28)
+- Fixed `exec` on Windows failing when Defender flagged a command as a downloader, such as `echo Invoke-WebRequest https`: scripts are now passed through stdin, with no length limit (#31)
+- Fixed macOS VMs reopening apps such as System Settings at the next login after `stop` (#32)
+- Fixed dragging in GTK 3 apps such as Thunar, which scrolled the view instead, on new Linux VMs on X11 (#36)
+
+**Full Changelog**: https://github.com/vladkens/trivm/compare/v0.1.0...v0.2.0
+
+---
+
 ## v0.1.0 – 2026-12-02
 
 ### Features
