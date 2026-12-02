@@ -10,16 +10,12 @@
 
 </div>
 
-trivm runs macOS, Linux and Windows in VMs on your Mac and lets a coding agent test your desktop
-app in all three from the terminal: copy it in, start it, click its buttons by name, type, take
-screenshots and check what happened. Each system installs with one command and no clicks, from its
-vendor's own images, and runs in the background; `trivm open` shows it in a window when you want
-to look.
+trivm runs macOS, Linux and Windows in VMs on your Mac, so a coding agent can test your desktop
+app in all three from the terminal: install it, click its buttons by name, type, take screenshots.
 
 ```sh
 brew install vladkens/tap/trivm
 trivm create ubuntu-24.04          # Ubuntu with Xfce, ready in about 3 minutes
-trivm ui ubuntu-24.04              # its windows and buttons, by name
 trivm shot ubuntu-24.04 shot.png   # a screenshot, for the agent to look at
 ```
 
@@ -54,31 +50,21 @@ trivm signs itself ad hoc with the virtualization entitlement the first time it 
 ## 🚀 Usage
 
 ```sh
-trivm create macos-27        # downloads 25 GB once, installs, starts: about 20 minutes
-trivm create ubuntu-24.04    # about 3 minutes
-trivm create windows-11      # about 25 minutes
-trivm list
-
+trivm create macos-27                       # downloads 25 GB once: about 20 minutes
 trivm cp ./MyApp.dmg macos-27:/tmp/
-trivm exec macos-27 'hdiutil attach /tmp/MyApp.dmg && cp -R /Volumes/MyApp/MyApp.app /Applications/'
-trivm exec macos-27 'desktop /Applications/MyApp.app'   # on the desktop, not in SSH
+trivm exec macos-27 'desktop /Applications/MyApp.app'   # start an app on the desktop
 
-trivm shot macos-27 shot.png
-trivm click macos-27 800 450
-trivm type macos-27 'hello'
-trivm key macos-27 cmd+q
-
-trivm os grant macos-27 /Applications/MyApp.app   # macOS permissions, no Allow clicked
-trivm ui macos-27 --app MyApp                     # its windows and buttons, by name
+trivm ui macos-27 --app MyApp               # its windows and buttons, by name
 trivm click macos-27 --name Settings
+trivm type macos-27 'hello'
+trivm shot macos-27 shot.png
 
-trivm run macos-27 -- sh test.sh   # on a throwaway clone, its name in TRIVM_VM
-trivm open macos-27
-trivm stop macos-27
+trivm run macos-27 -- sh test.sh            # on a throwaway clone
+trivm open macos-27                         # look at it in a window
 ```
 
-`trivm --help` lists the systems and all commands, with enough detail for an agent to work from it.
-The guest's user is `user`, password `1234`, with sudo (an administrator on Windows).
+`trivm help` lists the commands, `trivm help <command>` explains one. The guest's user is `user`,
+password `1234`.
 
 ## 🖥️ Systems
 
@@ -88,8 +74,6 @@ The guest's user is `user`, password `1234`, with sudo (an administrator on Wind
 - `ubuntu-24.04-cinnamon`: Linux Mint 22.3's desktop on Ubuntu 24.04
 - `windows-11`: installed unattended from Microsoft's image
 
-macOS 27 is up in about 20 minutes, Ubuntu in about 3, Windows in about 25. Mint has no arm64
-build, so its Cinnamon is built in the VM at the first `create` (about 20 minutes) and kept.
 `ui` and `click --name` work on all of them but `ubuntu-22.04`.
 
 ## ⚖️ Compared to Lume, Tart and Lima
@@ -102,22 +86,6 @@ made for testing desktop apps:
 - Windows 11 too, beside macOS and Linux, each with one command
 - Clicks by an element's name on all three systems, Wayland too
 - macOS permissions with no clicks, a microphone fed from a file, throwaway clones
-
-It has no ready images (each `create` installs the system from its vendor's installer) and no API
-or MCP server, and it needs macOS 27 on the Mac.
-
-## ⚙️ How it works
-
-- macOS and Linux run on Apple's Virtualization.framework, Windows on QEMU with HVF
-- Commands and files go over SSH; the screen goes through the VM's display, past the guest
-- Buttons by name come from the guest's accessibility tree: AX, AT-SPI or UI Automation
-- `desktop` starts a program in the desktop's session: launchd, systemd or a scheduled task
-- macOS permissions go into the guest's TCC database, SIP turned off from recoveryOS first
-- Clones are APFS clones of a stopped VM's disk, shared until written
-
-Files, by the XDG Base Directory spec: each VM's settings in `~/.config/trivm/<vm>.conf`, its
-disks in `~/.local/share/trivm`, downloads in `~/.cache/trivm`, logs and sockets in
-`~/.local/state/trivm`.
 
 ## 🤖 How it's made
 
