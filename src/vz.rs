@@ -546,11 +546,15 @@ fn handle(req: &str) -> io::Result<String> {
     }
 
     ["move", x, y] => display::pointer(num(x)?, num(y)?, None, 0, &act),
+    ["scroll", x, y, n] => display::scroll(num(x)?, num(y)?, num(n)? as i32, &act),
     ["click", x, y, button, clicks] => {
       let clicks = clicks.parse().map_err(|_| bad("not a click count"))?;
       display::pointer(num(x)?, num(y)?, Some(button == "right"), clicks, &act)
     }
     ["type"] => display::typing(body, &act),
+    ["key", keys, ..] if display::combo(keys).is_ok_and(|x| x.contains(&display::INSERT)) => {
+      Err(bad("a macOS or Linux VM has no Insert key: VZ's keyboard sends none"))
+    }
     ["key", keys] => display::keys(keys, None, &act),
     ["key", keys, "down"] => display::keys(keys, Some(true), &act),
     ["key", keys, "up"] => display::keys(keys, Some(false), &act),

@@ -567,6 +567,7 @@ fn qcode(code: u16) -> Option<&'static str> {
     109 => "f10",
     103 => "f11",
     111 => "f12",
+    display::INSERT => "insert",
     115 => "home",
     116 => "pgup",
     117 => "delete",
@@ -606,6 +607,12 @@ fn events(act: &Act, width: usize, height: usize) -> io::Result<Vec<String>> {
       events
         .push(format!(r#"{{"type": "btn", "data": {{"down": {down}, "button": "{button}"}}}}"#));
       Ok(events)
+    }
+    Act::Wheel(down) => {
+      let button = if down { "wheel-down" } else { "wheel-up" };
+      let btn =
+        |down| format!(r#"{{"type": "btn", "data": {{"down": {down}, "button": "{button}"}}}}"#);
+      Ok(vec![btn(true), btn(false)])
     }
     Act::Key(code, down) => {
       let key = qcode(code).ok_or_else(|| bad(format!("no QEMU key for key code {code}")))?;
@@ -654,7 +661,7 @@ pub fn ask(vm: &Vm, req: &str, body: &str) -> io::Result<String> {
       Ok(String::new())
     }
 
-    ["move", x, y] | ["click", x, y, ..] => {
+    ["move", x, y] | ["click", x, y, ..] | ["scroll", x, y, _] => {
       let (qmp, w, h) = input(qmp, true)?;
       let act = |a: Act| qmp.borrow_mut().events(&events(&a, w, h)?);
       match words[..] {
@@ -662,6 +669,7 @@ pub fn ask(vm: &Vm, req: &str, body: &str) -> io::Result<String> {
           let clicks = clicks.parse().map_err(|_| bad("not a click count"))?;
           display::pointer(num(x)?, num(y)?, Some(button == "right"), clicks, &act)
         }
+        ["scroll", _, _, n] => display::scroll(num(x)?, num(y)?, num(n)? as i32, &act),
         _ => display::pointer(num(x)?, num(y)?, None, 0, &act),
       }
     }
@@ -787,6 +795,9 @@ mod tests {
 
     let b = Act::Button { x: 1.0, y: 1.0, right: true, down: false, clicks: 1 };
     assert!(events(&b, 10, 10).unwrap()[2].contains(r#""down": false, "button": "right""#));
+    let wheel = events(&Act::Wheel(true), 0, 0).unwrap();
+    assert_eq!(wheel[0], r#"{"type": "btn", "data": {"down": true, "button": "wheel-down"}}"#);
+    assert!(wheel[1].contains(r#""down": false, "button": "wheel-down""#));
     let k = events(&Act::Key(0x37, true), 0, 0).unwrap();
     assert!(k[0].contains(r#""data": "meta_l""#));
 

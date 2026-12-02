@@ -33,6 +33,7 @@ The desktop:
   shot <vm> [file]    a PNG of the screen
   click <vm> <x> <y>  click at a point, or an element with --name <text>
   move <vm> <x> <y>   move the pointer there
+  scroll <vm> x y n   turn the wheel there n notches down, -n up
   type <vm> <text>    type text (US layout)
   key <vm> <keys>     press keys together, e.g. enter, cmd+space
   mic <vm> [file]     play an audio file into the guest's microphone
@@ -242,6 +243,17 @@ Move the pointer to a point in a shot's pixels, from the host.
 ",
   ),
   (
+    "scroll",
+    "\
+Usage: trivm scroll <vm> <x> <y> <n>
+
+Turn the mouse wheel n notches, up to 100, at a point in a shot's pixels, from
+the host: down, the content moving up, or up for a negative n; the pointer
+moved there first, as the window under it takes the wheel. Not on macOS, which
+takes no wheel from VZ's pointer: keys scroll there (pagedown, down).
+",
+  ),
+  (
     "type",
     "\
 Usage: trivm type <vm> <text>
@@ -257,7 +269,8 @@ Usage: trivm key <vm> <keys> [--down|--up]
 Press keys together, e.g. enter, cmd+space, ctrl+alt+t, from the host; --down
 presses them and leaves them down, as for a hold-to-talk hotkey while `mic`
 plays, until --up lets them go, a minute at most; a --down lets the keys of the
-last one go first.
+last one go first. insert, NVDA's key, is only on Windows: VZ's keyboard on
+macOS and Linux has none.
 ",
   ),
   (
@@ -367,6 +380,13 @@ pub enum Cmd {
     vm: String,
     x: f64,
     y: f64,
+  },
+  Scroll {
+    vm: String,
+    x: f64,
+    y: f64,
+    /// Notches down, up when negative.
+    n: i32,
   },
   Type {
     vm: String,
@@ -623,6 +643,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> io::Result<Cmd> {
       want(3, "<vm> <x> <y>")?;
       Cmd::Move { vm: pos[0].clone(), x: coord(&pos[1])?, y: coord(&pos[2])? }
     }
+    "scroll" => {
+      want(4, "<vm> <x> <y> <n>")?;
+      let n = pos[3].parse().ok().filter(|x: &i32| *x != 0 && x.abs() <= 100);
+      let n = n.ok_or_else(|| bad(format!("not 1 to 100 notches, or -1 to -100: {}", pos[3])))?;
+      Cmd::Scroll { vm: pos[0].clone(), x: coord(&pos[1])?, y: coord(&pos[2])?, n }
+    }
 
     "type" => {
       want(2, "<vm> <text>")?;
@@ -681,10 +707,18 @@ mod tests {
       }
     );
     assert!(args("create windows-11 --iso /x/w.iso").is_err());
+
     assert_eq!(
       args("click a 10 20.5 --double").unwrap(),
       Cmd::Click { vm: "a".into(), x: 10.0, y: 20.5, right: false, double: true }
     );
+    assert_eq!(
+      args("scroll a 1 2 -3").unwrap(),
+      Cmd::Scroll { vm: "a".into(), x: 1.0, y: 2.0, n: -3 }
+    );
+    assert!(args("scroll a 1 2 0").is_err() && args("scroll a 1 2 x").is_err());
+    assert!(args("scroll a 1 2 101").is_err() && args("scroll a 1 2 -100").is_ok());
+
     assert_eq!(args("shot a").unwrap(), Cmd::Shot { vm: "a".into(), file: None, full: false });
     assert_eq!(
       args("shot a x.png --full").unwrap(),
