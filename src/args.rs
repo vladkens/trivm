@@ -177,7 +177,9 @@ so wl-copy, gsettings or xdotool work and an app picks Wayland on Wayland.
 
 In the command, `desktop <program> [args]` starts a program on the guest's
 desktop; on macOS launchd starts it, so it has its own grants, not sshd's; on
-Linux the user's systemd, so it is a Wayland app on Wayland. It returns once
+Linux the user's systemd, so it is a Wayland app on Wayland; on Windows a
+scheduled task, unelevated as Explorer starts it, or elevated when it asks for
+more (an administrator's rights, UI Access as Narrator's). It returns once
 the program runs, before its window is up (`ui --wait` waits). On macOS and
 Linux its output goes to ~/desktop-logs/<file>.log in the guest, <file> the
 program's file name: wavo-app.log, Wavo.app.log.
