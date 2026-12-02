@@ -1,6 +1,6 @@
 [package]
 name = "trivm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Test desktop apps on macOS, Linux and Windows VMs on Apple silicon, driven by coding agents."
 authors = ["vladkens"]
