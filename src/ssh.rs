@@ -220,6 +220,18 @@ EOF
 }
 "#;
 
+/// `exec`'s command in the desktop's session on Linux, once it is up: the environment the desktop
+/// gave the user's systemd, which quotes it for `eval`, for SSH's tty session; SSH's own `PATH`,
+/// `PWD` and `SSH_*` kept.
+const LINUX_SESSION: &str = r#"_session=$(systemctl --user show-environment 2>/dev/null)
+if grep -Eq '^(WAYLAND_)?DISPLAY=' <<<"$_session"; then
+  while IFS= read -r _x; do
+    case $_x in PATH=* | PWD=* | SSH_*) ;; *) eval "export $_x" ;; esac
+  done <<<"$_session"
+fi
+unset _session _x
+"#;
+
 /// `desktop <program> [args]` on Linux: a service of the user's systemd, with the desktop's
 /// environment and the variables the command exported or changed (sshd's `DISPLAY` if the desktop
 /// gave none); `$` doubled against systemd's expansion; forks kept; failed units reset.
@@ -291,11 +303,12 @@ EOF
 }
 "#;
 
-/// `exec`'s command line: `desktop` defined, then the command, which ends with `tag`'s code.
+/// `exec`'s command line: `desktop` defined, on Linux in the desktop's session, then the command,
+/// which ends with `tag`'s code.
 fn exec_line(os: Os, cmd: &[String], tag: &str) -> String {
   match os {
     Os::Macos => format!("{MACOS_DESKTOP}{}", tagged(&line(cmd), tag)),
-    Os::Linux => format!("{LINUX_DESKTOP}{}", tagged(&line(cmd), tag)),
+    Os::Linux => format!("{LINUX_SESSION}{LINUX_DESKTOP}{}", tagged(&line(cmd), tag)),
     Os::Windows => windows::line(cmd),
   }
 }
@@ -555,11 +568,10 @@ mod tests {
     assert_eq!(quote(""), "''");
   }
 
-  /// `exec`'s line run by `shell` on the host, as the guest runs it: its stdout, stderr and code.
-  fn exec_in(shell: &str, os: Os, cmd: &str) -> (String, String, Option<i32>) {
+  /// `exec`'s line run by a shell on the host, as the guest runs it: its stdout, stderr and code.
+  fn exec_in(sh: &mut Command, os: Os, cmd: &str) -> (String, String, Option<i32>) {
     let line = exec_line(os, &[cmd.to_string()], "0123abcd");
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut sh = Command::new(shell);
     let status = ended(sh.args(["-c", &line]), b"\x1e0123abcd\x1e", &mut out, &mut err).unwrap();
     let text = |x: Vec<u8>| String::from_utf8_lossy(&x).into_owned();
     (text(out), text(err), status.code())
@@ -570,7 +582,7 @@ mod tests {
     // Each system's `desktop` in its shell, refusing no program and a missing one.
     let cmd = "desktop; echo $?; desktop /nope 2>&1; echo $?";
     for (shell, os) in [("zsh", Os::Macos), ("bash", Os::Linux)] {
-      let (out, _, _) = exec_in(shell, os, cmd);
+      let (out, _, _) = exec_in(&mut Command::new(shell), os, cmd);
       assert_eq!(out, "2\ndesktop: no program /nope\n127\n", "{shell}");
     }
   }
@@ -582,7 +594,7 @@ mod tests {
     let cmd = "printf 'a\\036b'; printf x >&2; sleep 9 & exit 3";
     for (shell, os) in [("zsh", Os::Macos), ("bash", Os::Linux)] {
       let start = Instant::now();
-      let res = exec_in(shell, os, cmd);
+      let res = exec_in(&mut Command::new(shell), os, cmd);
       assert!(start.elapsed() < Duration::from_secs(5), "{shell}");
       assert_eq!(res, ("a\x1eb".to_string(), "x".to_string(), Some(3)), "{shell}");
     }
@@ -615,6 +627,37 @@ mod tests {
       assert_eq!(copy_to_tag(*input, &mut out, tag).unwrap(), *code);
       assert_eq!(out, *want);
     }
+  }
+
+  #[test]
+  fn session() {
+    // The desktop's environment from systemd, its quoting read, SSH's own kept; none without a
+    // desktop.
+    let dir = env::temp_dir().join(format!("trivm-session-{}", process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let systemctl = dir.join("systemctl");
+    let path = format!("{}:{}", dir.display(), env::var("PATH").unwrap());
+
+    let cmd = r#"echo "$WAYLAND_DISPLAY|$XDG_SESSION_TYPE|$A|$PWD|$SSH_X|${PATH%%:*}""#;
+    let env = "PATH=/no\nPWD=/no\nSSH_X=no\nWAYLAND_DISPLAY=wayland-0\nXDG_SESSION_TYPE=wayland\n";
+    for (env, want) in [
+      (
+        format!("{env}A=$'a \\'b\\\\'\n"),
+        format!("wayland-0|wayland|a 'b\\|/|ssh|{}", dir.display()),
+      ),
+      ("XDG_SESSION_TYPE=tty\n".into(), format!("|||/|ssh|{}", dir.display())),
+    ] {
+      fs::write(&systemctl, format!("#!/bin/sh\nprintf '%s' '{}'\n", env.replace('\'', r"'\''")))
+        .unwrap();
+      fs::set_permissions(&systemctl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+      let mut sh = Command::new("bash");
+      sh.current_dir("/").env("PATH", &path).env("SSH_X", "ssh");
+      sh.env_remove("WAYLAND_DISPLAY").env_remove("XDG_SESSION_TYPE");
+      assert_eq!(exec_in(&mut sh, Os::Linux, cmd).0.trim(), want);
+    }
+
+    fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]

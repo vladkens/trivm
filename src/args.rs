@@ -167,6 +167,11 @@ a program's empty arguments and the double quotes in them. It returns when the
 command ends, though a program it started holds its output (wl-copy serving
 the clipboard), whose later output is lost.
 
+On Linux the command runs in the desktop's session, once it is up: with the
+environment the desktop gave the user's systemd (WAYLAND_DISPLAY or DISPLAY,
+XDG_SESSION_TYPE, the session's D-Bus), as a program started on the desktop,
+so wl-copy, gsettings or xdotool work and an app picks Wayland on Wayland.
+
 In the command, `desktop <program> [args]` starts a program on the guest's
 desktop; on macOS launchd starts it, so it has its own grants, not sshd's; on
 Linux the user's systemd, so it is a Wayland app on Wayland. It returns once
