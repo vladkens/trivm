@@ -70,9 +70,9 @@ fn argv(x: &str) -> String {
   out
 }
 
-/// Defined before every command: output as UTF-8 without progress records (CLIXML over SSH),
-/// and `desktop`, which starts a program in the desktop's session through a scheduled task run as
-/// the user with the interactive logon type, as an SSH session has no desktop.
+/// Defined before every command: output as UTF-8 without progress records (CLIXML over SSH), and
+/// `desktop`, which starts a program in the desktop's session by a task with the interactive logon
+/// type, as SSH has no desktop: unelevated as Explorer starts it, elevated if it asks for more.
 const PRELUDE: &str = r#"$ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [Text.Encoding]::UTF8
@@ -87,25 +87,47 @@ function desktop {
     '"' + ("$_" -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
   }) -join ' '
   $dir = (Get-Location).ProviderPath
+  # A task unregistered before it has started never runs. Its result: 267011 not run yet, 267009
+  # running, 0 done, else the program's failure or exit code; queued (state 2), it reads 0 for a
+  # moment before a failure to start. Read through COM: Get-ScheduledTaskInfo takes 120 ms.
+  $tasks = New-Object -ComObject Schedule.Service
+  $tasks.Connect()
+  $run = {
+    param($action, $level)
+    $user = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel $level
+    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
+    $name = "trivm-$([guid]::NewGuid())"
+    Register-ScheduledTask -TaskName $name -Action $action -Principal $user -Settings $set | Out-Null
+    $task = $tasks.GetFolder('\').GetTask($name)
+    try {
+      Start-ScheduledTask -TaskName $name
+      for ($i = 0; $i -lt 100; $i++) {
+        $queued = $task.State -eq 2
+        $res = $task.LastTaskResult
+        if ($res -ne 267011 -and -not $queued) { break }
+        Start-Sleep -Milliseconds 100
+      }
+    } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
+    $res
+  }
   $action = if ($rest) {
     New-ScheduledTaskAction -Execute $exe -Argument $rest -WorkingDirectory $dir
   } else {
     New-ScheduledTaskAction -Execute $exe -WorkingDirectory $dir
   }
-  $user = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
-  $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
-  $name = "trivm-$([guid]::NewGuid())"
-  Register-ScheduledTask -TaskName $name -Action $action -Principal $user -Settings $set | Out-Null
-  # A task unregistered before it has started never runs. Its result: 267011 not run yet, 267009
-  # running, 0 done, else the program's failure or exit code.
-  try {
-    Start-ScheduledTask -TaskName $name
-    for ($i = 0; $i -lt 100; $i++) {
-      $res = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
-      if ($res -ne 267011) { break }
-      Start-Sleep -Milliseconds 100
-    }
-  } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
+  $res = & $run $action Limited
+  # A program that asks for more, an administrator's rights or UI Access as Narrator, fails so
+  # (ERROR_ELEVATION_REQUIRED): started elevated through ShellExecute, which UI Access needs, from
+  # a console with no window.
+  if (('{0:x8}' -f $res) -eq '800702e4') {
+    $q = { "'" + ("$args" -replace "'", "''") + "'" }
+    $start = "Start-Process -ErrorAction Stop -FilePath $(& $q $exe) -WorkingDirectory $(& $q $dir)"
+    if ($rest) { $start += " -ArgumentList $(& $q $rest)" }
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($start))
+    $cmd = "--headless powershell.exe -NoProfile -NonInteractive -EncodedCommand $enc"
+    $action = New-ScheduledTaskAction -Execute "$env:windir\System32\conhost.exe" -Argument $cmd -WorkingDirectory $dir
+    $res = & $run $action Highest
+  }
   if ($res -eq 267011) { throw "desktop: $exe didn't start in 10 seconds" }
   if ($res -ne 267009 -and $res -ne 0) { throw ('desktop: {0} failed: 0x{1:x8}' -f $exe, $res) }
 }
