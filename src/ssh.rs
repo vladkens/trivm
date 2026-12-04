@@ -81,8 +81,9 @@ pub fn address(vm: &Vm) -> io::Result<String> {
   })
 }
 
-/// Options for both `ssh` and `scp`: trivm's key, the guest's host key neither checked nor kept
-/// (a new VM has a new one at the same address).
+/// Options for both `ssh` and `scp`: trivm's key, kept out of the user's agent (`AddKeysToAgent`
+/// in their config would add each data folder's key), the guest's host key neither checked nor
+/// kept (a new VM has a new one at the same address).
 fn options(key: &Path) -> Vec<String> {
   let key = key.to_string_lossy();
   let opts = [
@@ -92,6 +93,7 @@ fn options(key: &Path) -> Vec<String> {
     "ConnectTimeout=5",
     "ServerAliveInterval=10",
     "IdentitiesOnly=yes",
+    "AddKeysToAgent=no",
   ];
   let mut args = vec!["-i".to_string(), key.into_owned()];
   args.extend(opts.iter().flat_map(|x| ["-o".to_string(), x.to_string()]));
