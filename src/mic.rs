@@ -4,6 +4,7 @@
 //! BlackHole on macOS, QEMU's sound card fed over D-Bus on Windows (`dbus.rs`).
 
 use std::io::{self, Read, Write};
+use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, ExitStatus, Stdio};
@@ -279,16 +280,15 @@ pub fn spawn(vm: &Vm) -> io::Result<()> {
   Ok(())
 }
 
-/// A file a `mic` sends, played from `start`, until it ends or that `mic` does.
+/// A file a `mic` sends, played from the microphone's frame `at`, until it ends or that `mic` does.
 struct Play {
   pcm: Vec<u8>,
-  pos: usize,
-  start: Instant,
+  at: usize,
   client: UnixStream,
 }
 
 /// `_mic <vm>`: the sound card's listener from the VM's start until QEMU quits, as with none QEMU
-/// hands the guest its buffer unwritten. Its `Read` answered with silence, or by the clock with
+/// hands the guest its buffer unwritten. Its `Read` answered by the clock with silence, or with
 /// the samples a `mic` sends on `mic.sock` (their length, then them); "ok" to it once played.
 pub fn listen(name: &str) -> io::Result<()> {
   let vm = Vm::open(name)?;
@@ -335,15 +335,17 @@ fn serve(vm: &Vm, rx: &mpsc::Receiver<(Vec<u8>, UnixStream)>) -> io::Result<()> 
   let (mut channels, mut play) = (0, None::<Play>);
   // The guest's mute and input level, which QEMU leaves to the listener: full until it sets them.
   let mut levels = vec![];
+  // The microphone's clock, in frames from `start`, and the frames handed to QEMU.
+  let (start, mut sent) = (Instant::now(), 0);
+  let now = || (start.elapsed().as_secs_f64() * RATE as f64) as usize;
   loop {
     if let Ok((pcm, client)) = rx.try_recv() {
-      play = Some(Play { pcm, pos: 0, start: Instant::now(), client });
+      play = Some(Play { pcm, at: now(), client });
     }
 
     // Played, or its `mic` gone: a read of 0 is its end, as it writes nothing more.
     if let Some(x) = &mut play {
-      let end = Duration::from_secs_f64((x.pcm.len() / 2) as f64 / RATE as f64 + 0.5);
-      if x.start.elapsed() > end {
+      if now() > x.at + x.pcm.len() / 2 + RATE as usize / 2 {
         let _ = x.client.write_all(b"ok");
         play = None;
       } else if x.client.read(&mut [0]).is_ok_and(|n| n == 0) {
@@ -364,10 +366,9 @@ fn serve(vm: &Vm, rx: &mpsc::Receiver<(Vec<u8>, UnixStream)>) -> io::Result<()> 
       "Read" => {
         let mut a = msg.args();
         let (_, size) = (a.u64()?, a.u64()? as usize);
-        let mut data = match &mut play {
-          Some(x) => read(&x.pcm, &mut x.pos, x.start.elapsed(), size, channels),
-          None => vec![0; size],
-        };
+        let frames = due(&mut sent, now(), size / (2 * channels.max(1)));
+        let (pcm, at) = play.as_ref().map_or((&[][..], 0), |x| (&x.pcm[..], x.at));
+        let mut data = read(pcm, at, frames, channels);
 
         gain(&mut data, channels, &levels);
         let mut body = dbus::Buf::default();
@@ -422,20 +423,28 @@ fn init(msg: &dbus::Msg) -> io::Result<usize> {
   }
 }
 
-/// `size` bytes of frames from `pos`, the mono sample in each channel, silence past the end. What
-/// no one recorded is gone, as a microphone's sound is: a read behind the clock skips it.
-fn read(pcm: &[u8], pos: &mut usize, elapsed: Duration, size: usize, channels: usize) -> Vec<u8> {
-  let want = size / (2 * channels.max(1));
-  let now = (elapsed.as_secs_f64() * RATE as f64) as usize;
-  if *pos + want + RATE as usize / 5 < now {
-    *pos = now - want;
+/// The frames from `sent` a read of `want` gets: those due at `now`, as QEMU asks for all its
+/// buffer holds and its sound card runs the guest fast on frames ahead of the clock. What no one
+/// recorded is gone, as a microphone's sound is: a read behind the clock skips it.
+fn due(sent: &mut usize, now: usize, want: usize) -> Range<usize> {
+  if *sent + want + RATE as usize / 5 < now {
+    *sent = now - want;
   }
 
-  let out = (*pos..*pos + want)
-    .flat_map(|i| pcm.get(i * 2..i * 2 + 2).unwrap_or(&[0, 0]).repeat(channels))
-    .collect();
-  *pos += want;
-  out
+  let from = *sent;
+  *sent += want.min(now.saturating_sub(from));
+  from..*sent
+}
+
+/// The microphone's `frames` of a file played from its frame `at`, the mono sample in each channel,
+/// silence around it.
+fn read(pcm: &[u8], at: usize, frames: Range<usize>, channels: usize) -> Vec<u8> {
+  frames
+    .flat_map(|i| {
+      let x = i.checked_sub(at).and_then(|i| pcm.get(i * 2..i * 2 + 2));
+      x.unwrap_or(&[0, 0]).repeat(channels)
+    })
+    .collect()
 }
 
 /// The guest's input level on 16-bit frames, 0 to 255 a channel, the last for any more, linear
@@ -483,14 +492,21 @@ mod tests {
 
   #[test]
   fn reads() {
+    // Frames up to the clock, however many QEMU asks for; a second on, no one having read, the
+    // read starts at the clock.
+    let mut sent = 0;
+    assert_eq!(due(&mut sent, 0, 480), 0..0);
+    assert_eq!(due(&mut sent, 500, 480), 0..480);
+    assert_eq!(due(&mut sent, 500, 480), 480..500);
+    assert_eq!(due(&mut sent, 1000, 1920), 500..1000);
+    assert_eq!(due(&mut sent, 1000 + RATE as usize, 1920), 47080..49000);
+
+    // A file from its frame on, silence around it.
     let pcm = [1, 0, 2, 0, 3, 0];
-    let mut pos = 0;
-    assert_eq!(read(&pcm, &mut pos, Duration::ZERO, 8, 2), [1, 0, 1, 0, 2, 0, 2, 0]);
-    assert_eq!(read(&pcm, &mut pos, Duration::ZERO, 4, 1), [3, 0, 0, 0]);
-    assert_eq!(pos, 4);
-    // A second on, no one having read: the read starts at the clock.
-    assert_eq!(read(&pcm, &mut pos, Duration::from_secs(1), 4, 1), [0, 0, 0, 0]);
-    assert_eq!(pos, RATE as usize);
+    assert_eq!(read(&pcm, 0, 0..2, 2), [1, 0, 1, 0, 2, 0, 2, 0]);
+    assert_eq!(read(&pcm, 0, 2..4, 1), [3, 0, 0, 0]);
+    assert_eq!(read(&pcm, 5, 4..7, 1), [0, 0, 1, 0, 2, 0]);
+    assert_eq!(read(&[], 0, 0..1, 2), [0; 4]);
 
     // The guest's level a channel, then its mute; none set is full.
     let mut data = vec![0x00, 0x10, 0x00, 0xf0, 0x00, 0x10, 0x00, 0xf0];
@@ -505,7 +521,7 @@ mod tests {
     let config = Config { system: "windows-11".into(), cpus: 1, memory: 1, disk: 1, screen: None };
     let line = qemu::args(&Vm::at("w", config), Path::new("/q"), &[]).join(" ");
     assert!(line.contains(&format!("dbus,id=mic,in.frequency={RATE},in.channels=2")));
-    let mut data = read(&pcm, &mut 0, Duration::ZERO, 8, 2);
+    let mut data = read(&pcm, 0, 0..2, 2);
     gain(&mut data, 2, &[255, 0]);
     assert_eq!(data, [1, 0, 0, 0, 2, 0, 0, 0]);
   }
