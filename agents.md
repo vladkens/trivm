@@ -94,5 +94,5 @@ what trivm does, so the two aren't mixed up:
   `changelog.md` changes in no other PR, and a release PR changes no workflow, as CI couldn't tag
   it. Merged, CI tags it, publishes the archive for Apple silicon, and bumps the formula in
   vladkens/homebrew-tap; no tag is pushed by hand.
-- Keep docs to `readme.md` (users), the rustdoc, `agents.md`, the roadmap and the plans. No
+- Keep docs to `readme.md` (users), the rustdoc, `AGENTS.md`, the roadmap and the plans. No
   progress journals, run logs or disclaimer paragraphs.
