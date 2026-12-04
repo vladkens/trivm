@@ -143,8 +143,9 @@ with APFS and shares the VM's disk until written.
 Usage: trivm os grant <vm> <app> [<service>...]
 
 Allow an app, by its path in the guest, the services, all by default:
-accessibility, screen (recording), input (monitoring), microphone; turns SIP
-off first if it's on. A running app sees them once relaunched.
+accessibility, screen (recording), input (monitoring), microphone, audio
+(system audio recording, a Core Audio process tap's); turns SIP off first if
+it's on. A running app sees them once relaunched.
 
 On macOS only so far: not supported on Linux or Windows.
 ",

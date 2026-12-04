@@ -254,6 +254,8 @@ const SERVICES: &[Service] = &[
   Service { name: "screen", tcc: &["kTCCServiceScreenCapture"], user: false },
   Service { name: "input", tcc: &["kTCCServiceListenEvent"], user: false },
   Service { name: "microphone", tcc: &["kTCCServiceMicrophone"], user: true },
+  // System Audio Recording Only, which a Core Audio process tap needs.
+  Service { name: "audio", tcc: &["kTCCServiceAudioCapture"], user: true },
 ];
 
 /// Prints the app's TCC client: a bundle by its identifier (type 0), which is what tccd looks a
@@ -398,7 +400,7 @@ mod tests {
       let x: Vec<String> = x.iter().map(|x| x.to_string()).collect();
       Ok(services(&x)?.iter().map(|s| s.name).collect())
     };
-    assert_eq!(names(&[]).unwrap(), ["accessibility", "screen", "input", "microphone"]);
+    assert_eq!(names(&[]).unwrap(), ["accessibility", "screen", "input", "microphone", "audio"]);
     assert_eq!(names(&["microphone", "screen"]).unwrap(), ["microphone", "screen"]);
     assert!(names(&["camera"]).is_err());
   }
