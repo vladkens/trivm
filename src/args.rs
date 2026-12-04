@@ -145,7 +145,8 @@ Usage: trivm os grant <vm> <app> [<service>...]
 Allow an app, by its path in the guest, the services, all by default:
 accessibility, screen (recording), input (monitoring), microphone, audio
 (system audio recording, a Core Audio process tap's); turns SIP off first if
-it's on. A running app sees them once relaunched.
+it's on. A running app sees them once relaunched; macOS ties them to the build
+that uses them first, so a rebuilt app needs them granted again.
 
 On macOS only so far: not supported on Linux or Windows.
 ",

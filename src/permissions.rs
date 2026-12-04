@@ -376,9 +376,9 @@ pub fn services(names: &[String]) -> io::Result<Vec<&'static Service>> {
   }
 }
 
-/// Rows that allow `client` the services, with no code requirement (`csreq`): tccd honours them
-/// on macOS 27, and they hold for every build of the app, where an ad hoc signed app's designated
-/// requirement is its hash.
+/// Rows that allow `client` the services, with no code requirement (`csreq`), which tccd honours
+/// on macOS 27 and fills in at the app's first use with that build's (an ad hoc signed one's is
+/// its hash): a rebuilt app is asked again until the rows are written again.
 fn sql(services: &[&str], client: &str, kind: u8) -> String {
   let client = client.replace('\'', "''");
   let row = |s: &&str| {
