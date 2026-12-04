@@ -40,11 +40,32 @@ rm -rf "$d"
 sudo -n killall coreaudiod
 "#;
 
-/// Plays the WAV file on stdin to the default output, BlackHole, whose input is the microphone.
+/// Plays the WAV file on stdin into BlackHole, whose input is the microphone, by its UID, as the
+/// default output is the guest's speaker (`vz.rs`): with AVAudioPlayer through Ruby's Fiddle, as
+/// afplay takes no device and osascript's bridge has macOS ask for the microphone, and wait.
 const MACOS_PLAY: &str = r#"set -e
 d=$(mktemp -d)
 cat > "$d/mic.wav"
-afplay "$d/mic.wav"
+cat > "$d/play.rb" <<'EOF'
+require 'fiddle'
+objc = Fiddle.dlopen('/usr/lib/libobjc.A.dylib')
+Fiddle.dlopen('/System/Library/Frameworks/AVFoundation.framework/AVFoundation')
+P = Fiddle::TYPE_VOIDP
+cls = Fiddle::Function.new(objc['objc_getClass'], [P], P)
+sel = Fiddle::Function.new(objc['sel_registerName'], [P], P)
+msg = lambda do |obj, name, ret, *args|
+  f = Fiddle::Function.new(objc['objc_msgSend'], [P] * (args.size + 2), ret)
+  f.call(obj, sel.call(name), *args)
+end
+str = ->(s) { msg.(cls.call('NSString'), 'stringWithUTF8String:', P, s) }
+url = msg.(cls.call('NSURL'), 'fileURLWithPath:', P, str.(ARGV[0]))
+player = msg.(cls.call('AVAudioPlayer'), 'alloc', P)
+player = msg.(player, 'initWithContentsOfURL:error:', P, url, nil)
+msg.(player, 'setCurrentDevice:', Fiddle::TYPE_VOID, str.(ARGV[1]))
+abort "can't play into #{ARGV[1]}" if msg.(player, 'play', Fiddle::TYPE_CHAR).zero?
+sleep 0.05 until msg.(player, 'isPlaying', Fiddle::TYPE_CHAR).zero?
+EOF
+/usr/bin/ruby "$d/play.rb" "$d/mic.wav" BlackHole2ch_UID
 rm -rf "$d"
 "#;
 
@@ -487,7 +508,9 @@ mod tests {
     assert!(script.contains(r#"args = "module-remap-source master=trivm-mic-in.monitor "#));
     assert!(script.contains("\nunset DISPLAY\n"));
     let has = format!("{LINUX}{LINUX_HAS}");
-    assert!(lint(&script) && lint(&has) && lint(MACOS_HAS) && lint(MACOS_INSTALL));
+    assert!(
+      lint(&script) && lint(&has) && lint(MACOS_HAS) && lint(MACOS_INSTALL) && lint(MACOS_PLAY)
+    );
   }
 
   #[test]

@@ -254,6 +254,8 @@ const SERVICES: &[Service] = &[
   Service { name: "screen", tcc: &["kTCCServiceScreenCapture"], user: false },
   Service { name: "input", tcc: &["kTCCServiceListenEvent"], user: false },
   Service { name: "microphone", tcc: &["kTCCServiceMicrophone"], user: true },
+  // System Audio Recording Only, which a Core Audio process tap needs.
+  Service { name: "audio", tcc: &["kTCCServiceAudioCapture"], user: true },
 ];
 
 /// Prints the app's TCC client: a bundle by its identifier (type 0), which is what tccd looks a
@@ -374,9 +376,9 @@ pub fn services(names: &[String]) -> io::Result<Vec<&'static Service>> {
   }
 }
 
-/// Rows that allow `client` the services, with no code requirement (`csreq`): tccd honours them
-/// on macOS 27, and they hold for every build of the app, where an ad hoc signed app's designated
-/// requirement is its hash.
+/// Rows that allow `client` the services, with no code requirement (`csreq`), which tccd honours
+/// on macOS 27 and fills in at the app's first use with that build's (an ad hoc signed one's is
+/// its hash): a rebuilt app is asked again until the rows are written again.
 fn sql(services: &[&str], client: &str, kind: u8) -> String {
   let client = client.replace('\'', "''");
   let row = |s: &&str| {
@@ -398,7 +400,7 @@ mod tests {
       let x: Vec<String> = x.iter().map(|x| x.to_string()).collect();
       Ok(services(&x)?.iter().map(|s| s.name).collect())
     };
-    assert_eq!(names(&[]).unwrap(), ["accessibility", "screen", "input", "microphone"]);
+    assert_eq!(names(&[]).unwrap(), ["accessibility", "screen", "input", "microphone", "audio"]);
     assert_eq!(names(&["microphone", "screen"]).unwrap(), ["microphone", "screen"]);
     assert!(names(&["camera"]).is_err());
   }

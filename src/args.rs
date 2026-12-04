@@ -143,8 +143,10 @@ with APFS and shares the VM's disk until written.
 Usage: trivm os grant <vm> <app> [<service>...]
 
 Allow an app, by its path in the guest, the services, all by default:
-accessibility, screen (recording), input (monitoring), microphone; turns SIP
-off first if it's on. A running app sees them once relaunched.
+accessibility, screen (recording), input (monitoring), microphone, audio
+(system audio recording, a Core Audio process tap's); turns SIP off first if
+it's on. A running app sees them once relaunched; macOS ties them to the build
+that uses them first, so a rebuilt app needs them granted again.
 
 On macOS only so far: not supported on Linux or Windows.
 ",
@@ -299,7 +301,12 @@ starts.
 
 The microphone is the guest's default input, which trivm puts in the guest at
 the first use (BlackHole on macOS, where an app records with `os grant`'s
-microphone), fed from the host, never from the Mac's microphone.
+microphone), fed from the host, never from the Mac's microphone. The guest's
+sound goes to a speaker of its own, apart from the microphone, and plays
+nowhere on the Mac: VZ's sound device on macOS, trivm-speaker on Linux, QEMU's
+sound card on Windows. On macOS a process tap of every process hears the file
+too, as its player is a process in the guest; a tap of the default output
+doesn't.
 ",
   ),
   (
