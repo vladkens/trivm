@@ -300,7 +300,12 @@ starts.
 
 The microphone is the guest's default input, which trivm puts in the guest at
 the first use (BlackHole on macOS, where an app records with `os grant`'s
-microphone), fed from the host, never from the Mac's microphone.
+microphone), fed from the host, never from the Mac's microphone. The guest's
+sound goes to a speaker of its own, apart from the microphone, and plays
+nowhere on the Mac: VZ's sound device on macOS, trivm-speaker on Linux, QEMU's
+sound card on Windows. On macOS a process tap of every process hears the file
+too, as its player is a process in the guest; a tap of the default output
+doesn't.
 ",
   ),
   (

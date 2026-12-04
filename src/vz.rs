@@ -135,6 +135,13 @@ pub fn config(vm: &Vm) -> io::Result<Retained<VZVirtualMachineConfiguration>> {
 
         let keyboard = Retained::into_super(VZMacKeyboardConfiguration::new());
         c.setKeyboards(&NSArray::from_retained_slice(&[keyboard]));
+
+        // A speaker with no sink, so the guest's sound is played nowhere on the Mac: macOS makes
+        // it, a built-in device, its default output, over BlackHole, `mic`'s microphone.
+        let speaker = VZVirtioSoundDeviceOutputStreamConfiguration::new();
+        let sound = VZVirtioSoundDeviceConfiguration::new();
+        sound.setStreams(&NSArray::from_retained_slice(&[Retained::into_super(speaker)]));
+        c.setAudioDevices(&NSArray::from_retained_slice(&[Retained::into_super(sound)]));
       }
       Os::Linux | Os::Windows => {
         let id = VZGenericMachineIdentifier::initWithDataRepresentation(
