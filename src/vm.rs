@@ -156,18 +156,64 @@ pub struct Screen {
   pub scale: f64,
 }
 
+/// The Mac's main display, which `create` picks a VM's screen for.
+#[derive(Clone, Copy, Debug)]
+pub struct Host {
+  /// Its size in points, for its shape.
+  pub size: (f64, f64),
+  /// The points a window's content has on it: the menu bar, the Dock and a title bar out.
+  pub room: (f64, f64),
+  /// Its pixels per point.
+  pub scale: f64,
+}
+
+/// The sizes `create` picks a screen from, smallest first, in points: widths a multiple of 8.
+const SIZES: [(f64, f64); 7] = [
+  (1280.0, 720.0),
+  (1280.0, 800.0),
+  (1440.0, 900.0),
+  (1600.0, 900.0),
+  (1680.0, 1050.0),
+  (1920.0, 1080.0),
+  (1920.0, 1200.0),
+];
+
 impl Screen {
-  /// The system's: on macOS twice 1600×900 points at a Retina density, which it draws HiDPI.
+  /// The system's, for a VM with no `screen`, or made where there is no display: on macOS and
+  /// Linux twice 1600×900 points, on Windows 1920×1080 at 1x.
   pub fn of(os: Os) -> Self {
     match os {
-      Os::Macos => Self { width: 1600.0, height: 900.0, scale: 2.0 },
-      Os::Linux | Os::Windows => Self { width: 1920.0, height: 1080.0, scale: 1.0 },
+      Os::Macos | Os::Linux => Self { width: 1600.0, height: 900.0, scale: 2.0 },
+      Os::Windows => Self { width: 1920.0, height: 1080.0, scale: 1.0 },
     }
   }
 
-  /// `<w>x<h>[@<scale>]`, the scale the system's when left out: macOS draws at 1x or 2x, Linux's
-  /// desktops at 1x here, as VZ gives them no density and each scales by its own settings, and
-  /// Windows at 1x, its scaling the user's setting.
+  /// What `open`'s window shows a point of it as, in `room` points for its content: shrunk to
+  /// fit, never grown.
+  pub fn fit(&self, (w, h): (f64, f64)) -> f64 {
+    (w / self.width).min(h / self.height).min(1.0)
+  }
+
+  /// The screen `create` gives a VM on the Mac's display: the largest of `SIZES` that `open`'s
+  /// window shows unshrunk, 16:9 or 16:10 as the display is when one of its shape fits, at the
+  /// display's scale, Windows at 1x; the system's with no display.
+  pub fn pick(host: Option<Host>, os: Os) -> Self {
+    let Some(Host { size, room, scale }) = host else { return Self::of(os) };
+    let scale = if os == Os::Windows { 1.0 } else { scale.round().clamp(1.0, 2.0) };
+    let wide = |(w, h): (f64, f64)| w / h > 1.7;
+    let fits: Vec<Self> = SIZES
+      .iter()
+      .map(|&(width, height)| Self { width, height, scale })
+      .filter(|x| x.fit(room) == 1.0)
+      .collect();
+    let shaped = fits.iter().rev().find(|x| wide((x.width, x.height)) == wide(size));
+    let (width, height) = SIZES[0];
+    shaped.or(fits.last()).copied().unwrap_or(Self { width, height, scale })
+  }
+
+  /// `<w>x<h>[@<scale>]`, the scale the system's when left out: macOS draws at 1x or 2x, at the
+  /// density VZ gives it; Linux too, at its desktop's scale, which `start` sets (VZ gives Linux no
+  /// density); Windows at 1x, its scaling the user's setting.
   pub fn parse(x: &str, os: Os) -> io::Result<Self> {
     let wrong = || bad(format!("not a screen size: {x}, e.g. 1152x720@2"));
     let num = |x: &str| x.parse::<u32>().map_err(|_| wrong());
@@ -177,11 +223,9 @@ impl Screen {
     let scale = scale.map(num).transpose()?.unwrap_or(Self::of(os).scale as u32);
 
     match (os, scale) {
-      (Os::Macos, 1 | 2) | (Os::Linux | Os::Windows, 1) => {}
+      (Os::Macos | Os::Linux, 1 | 2) | (Os::Windows, 1) => {}
       (Os::Macos, _) => return Err(bad(format!("{x}: macOS draws at 1x or 2x"))),
-      (Os::Linux, _) => {
-        return Err(bad(format!("{x}: Linux draws at 1x here; its desktop has its own scale")));
-      }
+      (Os::Linux, _) => return Err(bad(format!("{x}: Linux draws at 1x or 2x"))),
       (Os::Windows, _) => {
         return Err(bad(format!("{x}: Windows draws at 1x here; its scaling is the user's own")));
       }
@@ -189,8 +233,10 @@ impl Screen {
 
     // A mode of Linux's virtio-gpu is CVT's, a multiple of 8 pixels wide: 1366 draws 1360.
     // Windows' viogpudo takes the scanout's size as it is.
-    if os == Os::Linux && w % 8 != 0 {
-      return Err(bad(format!("{x}: Linux's width is a multiple of 8, as {}x{h}", w / 8 * 8)));
+    let step = 8 / scale;
+    if os == Os::Linux && w % step != 0 {
+      let fit = format!("{}x{h}@{scale}", w / step * step);
+      return Err(bad(format!("{x}: Linux's width is a multiple of 8 pixels, as {fit}")));
     }
 
     if w < 640 || h < 480 || w > 7680 / scale || h > 4320 / scale {
@@ -714,13 +760,13 @@ pub mod tests {
     assert_eq!(c.memory_bytes(), 8 << 30);
     assert_eq!(c.screen(), Screen { width: 1600.0, height: 900.0, scale: 2.0 });
 
-    // A screen set: written and read back; on Linux at 1x when left out.
+    // A screen set: written and read back; on Linux at 2x when left out.
     let retina = Screen { width: 1152.0, height: 720.0, scale: 2.0 };
     let set = Config { screen: Some(retina), ..c.clone() };
     assert!(set.text().ends_with("disk = 64\nscreen = 1152x720@2\n"));
     assert_eq!(Config::parse(&set.text()).unwrap(), set);
     let linux = Config::parse("system = debian-13\ncpus=1\nmemory=2\ndisk=3\nscreen = 1280x800\n");
-    assert_eq!(linux.unwrap().screen().to_string(), "1280x800@1");
+    assert_eq!(linux.unwrap().screen().to_string(), "1280x800@2");
     assert!(
       Config::parse("system = debian-13\ncpus=1\nmemory=2\ndisk=3\nscreen = 1280\n").is_err()
     );
@@ -745,7 +791,10 @@ pub mod tests {
       ("1152x720@2", Os::Macos, "1152x720@2"),
       ("1152x720", Os::Macos, "1152x720@2"),
       ("1440x900@1", Os::Macos, "1440x900@1"),
-      ("1280x800", Os::Linux, "1280x800@1"),
+      ("1280x800", Os::Linux, "1280x800@2"),
+      ("1280x800@1", Os::Linux, "1280x800@1"),
+      ("1364x768", Os::Linux, "1364x768@2"),
+      ("3840x2160", Os::Linux, "3840x2160@2"),
       ("640x480@1", Os::Linux, "640x480@1"),
       ("3840x2160@2", Os::Macos, "3840x2160@2"),
       ("1470x956", Os::Macos, "1470x956@2"),
@@ -753,14 +802,14 @@ pub mod tests {
       ("1280x800@1", Os::Windows, "1280x800@1"),
       ("3840x2160", Os::Windows, "3840x2160@1"),
       ("5120x2880", Os::Windows, "5120x2880@1"),
-      ("7680x4320", Os::Linux, "7680x4320@1"),
+      ("7680x4320@1", Os::Linux, "7680x4320@1"),
     ] {
       assert_eq!(at(x, os).unwrap(), want);
     }
 
     for (x, os) in [
       ("1152x720@3", Os::Macos),
-      ("1280x800@2", Os::Linux),
+      ("1280x800@3", Os::Linux),
       ("1152", Os::Macos),
       ("x720", Os::Macos),
       ("1152x720@", Os::Macos),
@@ -768,10 +817,12 @@ pub mod tests {
       ("-1x720", Os::Macos),
       ("639x480", Os::Linux),
       ("3841x2160@2", Os::Macos),
-      ("7680x4321", Os::Linux),
+      ("7680x4321@1", Os::Linux),
+      ("3848x2160", Os::Linux),
       ("2147483648x480@2", Os::Macos),
       ("4294967295x480", Os::Linux),
       ("1366x768", Os::Linux),
+      ("1366x768@1", Os::Linux),
       ("1366x768@2", Os::Windows),
       ("639x480", Os::Windows),
       ("7680x4320", Os::Windows),
@@ -781,15 +832,54 @@ pub mod tests {
     }
 
     assert_eq!(
-      at("1280x800@2", Os::Linux).unwrap_err().to_string(),
-      "1280x800@2: Linux draws at 1x here; its desktop has its own scale"
+      at("1280x800@3", Os::Linux).unwrap_err().to_string(),
+      "1280x800@3: Linux draws at 1x or 2x"
     );
     assert_eq!(
       at("1280x800@2", Os::Windows).unwrap_err().to_string(),
       "1280x800@2: Windows draws at 1x here; its scaling is the user's own"
     );
     let odd = at("1366x768", Os::Linux).unwrap_err().to_string();
-    assert_eq!(odd, "1366x768: Linux's width is a multiple of 8, as 1360x768");
+    assert_eq!(odd, "1366x768: Linux's width is a multiple of 8 pixels, as 1364x768@2");
+    let odd = at("1366x768@1", Os::Linux).unwrap_err().to_string();
+    assert_eq!(odd, "1366x768@1: Linux's width is a multiple of 8 pixels, as 1360x768@1");
+  }
+
+  #[test]
+  fn picks() {
+    // Each display's room with the Dock shown, 82 points with this Mac's tiles, a 28-point title
+    // bar, and a menu bar of 30, or 37 with a notch.
+    let pick = |size: (f64, f64), menu, scale, os| {
+      let room = (size.0, size.1 - menu - 82.0 - 28.0);
+      Screen::pick(Some(Host { size, room, scale }), os).to_string()
+    };
+
+    // A 4K display "like 1920×1080", as this Mac's; MacBook Pros 14" and 16"; 1440p and 1080p at
+    // 1x.
+    assert_eq!(pick((1920.0, 1080.0), 30.0, 2.0, Os::Linux), "1600x900@2");
+    assert_eq!(pick((1920.0, 1080.0), 30.0, 2.0, Os::Macos), "1600x900@2");
+    assert_eq!(pick((1512.0, 982.0), 37.0, 2.0, Os::Linux), "1280x800@2");
+    assert_eq!(pick((1728.0, 1117.0), 37.0, 2.0, Os::Macos), "1440x900@2");
+    assert_eq!(pick((2560.0, 1440.0), 30.0, 1.0, Os::Linux), "1920x1080@1");
+    assert_eq!(pick((1920.0, 1080.0), 30.0, 1.0, Os::Linux), "1600x900@1");
+
+    // Windows at 1x, as #15 has it.
+    assert_eq!(pick((1920.0, 1080.0), 30.0, 2.0, Os::Windows), "1600x900@1");
+
+    // The display's shape though a larger size of the other fits; the other when none of its
+    // own does; the smallest when none fits.
+    assert_eq!(pick((3008.0, 1692.0), 30.0, 2.0, Os::Linux), "1920x1080@2");
+    assert_eq!(pick((1680.0, 1050.0), 30.0, 2.0, Os::Linux), "1440x900@2");
+    assert_eq!(pick((1440.0, 900.0), 30.0, 2.0, Os::Linux), "1280x720@2");
+    assert_eq!(pick((1024.0, 640.0), 30.0, 2.0, Os::Linux), "1280x720@2");
+
+    assert_eq!(Screen::pick(None, Os::Linux), Screen::of(Os::Linux));
+    assert_eq!(Screen::pick(None, Os::Windows).to_string(), "1920x1080@1");
+
+    // `open`'s window: shrunk to fit its room, never grown.
+    let screen = Screen::of(Os::Linux);
+    assert_eq!(screen.fit((1920.0, 940.0)), 1.0);
+    assert_eq!(screen.fit((1440.0, 900.0)), 0.9);
   }
 
   #[test]

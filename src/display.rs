@@ -31,7 +31,35 @@ use objc2_quartz_core::CALayer;
 use objc2_virtualization::{VZVirtualMachine, VZVirtualMachineView};
 
 use crate::bad;
-use crate::vm::Screen;
+use crate::vm::{Host, Screen};
+
+/// The Mac's main display; none off the main thread or with no display, as over SSH with no
+/// session.
+pub fn host() -> Option<Host> {
+  let mtm = MainThreadMarker::new()?;
+  let screen = NSScreen::mainScreen(mtm)?;
+  let size = screen.frame().size;
+  Some(Host {
+    size: (size.width, size.height),
+    room: room(&screen, mtm),
+    scale: screen.backingScaleFactor(),
+  })
+}
+
+/// The style of `open`'s window.
+fn style() -> NSWindowStyleMask {
+  NSWindowStyleMask::Titled
+    | NSWindowStyleMask::Closable
+    | NSWindowStyleMask::Miniaturizable
+    | NSWindowStyleMask::Resizable
+}
+
+/// The points `open`'s window has for its content on the display: its visible area, the menu bar
+/// and the Dock out, less the title bar.
+fn room(screen: &NSScreen, mtm: MainThreadMarker) -> (f64, f64) {
+  let room = NSWindow::contentRectForFrameRect_styleMask(screen.visibleFrame(), style(), mtm).size;
+  (room.width, room.height)
+}
 
 /// One input event, done on the main thread; the waits between them are the caller's.
 pub enum Act {
@@ -53,7 +81,8 @@ pub struct Display {
   /// The tiny window's content, which holds the view while no window is open.
   holder: Retained<NSView>,
   window: Option<Retained<NSWindow>>,
-  screen: Screen,
+  /// The screen the VM runs with, which its config may since have changed.
+  pub screen: Screen,
   title: String,
   /// Modifiers held by the keys sent so far.
   flags: NSEventModifierFlags,
@@ -308,19 +337,13 @@ impl Display {
       Some(x) => x.clone(),
       None => {
         let Screen { width: w, height: h, .. } = self.screen;
-        let area =
-          NSScreen::mainScreen(mtm).map(|x| x.visibleFrame().size).unwrap_or(NSSize::new(w, h));
-        let k = (area.width * 0.9 / w).min(area.height * 0.9 / h).min(1.0);
-        let style = NSWindowStyleMask::Titled
-          | NSWindowStyleMask::Closable
-          | NSWindowStyleMask::Miniaturizable
-          | NSWindowStyleMask::Resizable;
+        let k = NSScreen::mainScreen(mtm).map_or(1.0, |x| self.screen.fit(room(&x, mtm)));
         // SAFETY: a window made and used on the main thread, kept in `self.window`.
         let window = unsafe {
           NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w * k, h * k)),
-            style,
+            style(),
             NSBackingStoreType::Buffered,
             false,
           )

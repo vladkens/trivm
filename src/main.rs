@@ -373,6 +373,12 @@ pub fn start(name: &str) -> io::Result<()> {
   }
 
   system::desktop(&vm)?;
+  // The scale of a VM this start booted or sets up: a running VM's screen is the one it booted
+  // with, and a new scale would log Cinnamon's and Plasma's sessions out.
+  if vm.config.os() == Os::Linux && (boots || vm.setup) {
+    system::linux_scale(&vm)?;
+  }
+
   // The screen of a QEMU this start ran, or Windows' setup restarted; a running VM's may differ.
   if vm.config.os() == Os::Windows && vm.gpu && (boots || vm.setup) {
     let (w, h) = (vm.config.screen().width, vm.config.screen().height);
