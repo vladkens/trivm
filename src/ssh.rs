@@ -226,7 +226,7 @@ EOF
 /// `exec`'s command in the desktop's session on Linux, once it is up: the environment the desktop
 /// gave the user's systemd, which quotes it for `eval`, for SSH's tty session; SSH's own `PATH`,
 /// `PWD` and `SSH_*` kept.
-const LINUX_SESSION: &str = r#"_session=$(systemctl --user show-environment 2>/dev/null)
+pub const LINUX_SESSION: &str = r#"_session=$(systemctl --user show-environment 2>/dev/null)
 if grep -Eq '^(WAYLAND_)?DISPLAY=' <<<"$_session"; then
   while IFS= read -r _x; do
     case $_x in PATH=* | PWD=* | SSH_*) ;; *) eval "export $_x" ;; esac

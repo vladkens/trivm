@@ -64,9 +64,12 @@ at its first create), ubuntu-26.04-gnome, ubuntu-26.04-kde and
 ubuntu-26.04-hyprland (on Wayland), ubuntu-22.04, debian-13, fedora-45,
 windows-11 (needs brew install qemu swtpm wimlib).
 
---screen: its size in points, a shot's pixels, at 1 or 2 pixels each on macOS,
-1 on Linux and Windows; 1600x900@2 on macOS and 1920x1080 on the others when
-left out.
+--screen: its size in points, a shot's pixels, at 1 or 2 pixels each on macOS
+and Linux, whose desktop start scales to it, 1 on Windows. Left out, the
+largest of 1280x720, 1280x800, 1440x900, 1600x900, 1680x1050, 1920x1080 and
+1920x1200 that open's window shows unshrunk on the Mac's main display, of its
+shape when one fits, at its scale (Windows at 1); with no display, 1600x900@2,
+Windows 1920x1080. Kept in the VM's settings.
 
 Files, by the XDG Base Directory spec: each VM's settings in
 ~/.config/trivm/<vm>.conf (XDG_CONFIG_HOME; cpus, memory and screen are read at

@@ -356,12 +356,22 @@ pub fn create(
 ) -> io::Result<()> {
   let sys = find(system)?;
   let name = name.unwrap_or_else(|| sys.name.to_string());
+  // Kept in the config, so the VM keeps its size whatever display starts it.
+  let (screen, picked) = match screen {
+    Some(x) => (Screen::parse(x, sys.os)?, None),
+    None => {
+      let host = crate::display::host();
+      let why = if host.is_some() { "from the display" } else { "no display found" };
+      (Screen::pick(host, sys.os), Some(why))
+    }
+  };
+
   let config = Config {
     system: sys.name.into(),
     cpus: cpus.unwrap_or(sys.cpus),
     memory: memory.unwrap_or(sys.memory),
     disk: disk.unwrap_or(sys.disk),
-    screen: screen.map(|x| Screen::parse(x, sys.os)).transpose()?,
+    screen: Some(screen),
   };
   // A new Windows VM gets virtio-gpu's driver.
   let gpu = sys.os == Os::Windows;
@@ -372,6 +382,10 @@ pub fn create(
 
   let (cpus, memory) = limits(sys.os);
   fits(&vm.config, &cpus, &memory)?;
+  if let Some(why) = picked {
+    eprintln!("screen {screen}, {why}");
+  }
+
   let file = match sys.os {
     Os::Windows => {
       tools()?;
@@ -1474,6 +1488,95 @@ pub fn desktop(vm: &Vm) -> io::Result<()> {
   thread::sleep(Duration::from_secs(2));
   Ok(())
 }
+
+/// Xfce at scale `$s`: GTK's windows at it, GTK's fonts at 96 dpi of its points, Qt's and X's
+/// cursors at `Xft.dpi` (xfsettingsd puts it in X's resources), and xfwm4's frames from its
+/// theme for the scale, unless the person chose another.
+const XFCE_SCALE: &str = r#"x() { xfconf-query -c "$1" -p "$2" -n -t "$3" -s "$4"; }
+x xsettings /Gdk/WindowScalingFactor int $s
+x xsettings /Gdk/UnscaledDPI int $((96 * 1024))
+x xsettings /Xft/DPI int $((96 * s))
+t=Default; [ $s = 1 ] || t=Default-xhdpi
+case $(xfconf-query -c xfwm4 -p /general/theme 2>/dev/null || echo Default) in
+  Default | Default-xhdpi) x xfwm4 /general/theme string $t ;;
+esac
+"#;
+
+/// GNOME at scale `$s`: its scaling factor, which it takes at its next login, as the scale of a
+/// monitor it has no config of, and the monitor's scale now, as a temporary config: a persistent
+/// one has GNOME Shell revert it in 20 seconds unless someone clicks Keep Changes.
+const GNOME_SCALE: &str = r#"gsettings set org.gnome.desktop.interface scaling-factor $s
+m=$(gdctl show | sed -n 's/^.*Monitor \([^ ]*\) (.*/\1/p' | head -1)
+gdctl show | grep -q "Scale: $s.0" || gdctl set -L -M "$m" -p -s $s
+"#;
+
+/// Cinnamon at scale `$s` from its next login, which `linux_scale` asks for when Muffin's scale
+/// differs: Muffin keeps the scale it logged in with, but for a monitor config sent over D-Bus.
+const CINNAMON_SCALE: &str = r#"gsettings set org.cinnamon.desktop.interface scaling-factor $s
+gdbus call --session --dest org.cinnamon.Muffin.DisplayConfig \
+  --object-path /org/cinnamon/Muffin/DisplayConfig \
+  --method org.cinnamon.Muffin.DisplayConfig.GetCurrentState |
+  grep -q "'legacy-ui-scaling-factor': <$s>" || echo relogin
+"#;
+
+/// Plasma on X11 at scale `$s`: Qt's, GTK's and the fonts' from the next login, which
+/// `linux_scale` asks for by printing `relogin`. A panel's thickness is in pixels at any scale: set
+/// to Plasma's default, 44 pixels at 1x, times the scale, before a logout, which saves it.
+const PLASMA_SCALE: &str = r#"[ "$(kreadconfig5 --file kdeglobals --group KScreen --key ScaleFactor --default 1)" = $s ] &&
+  exit
+o=$(xrandr | awk '/ connected/ { print $1; exit }')
+kwriteconfig5 --file kdeglobals --group KScreen --key ScaleFactor $s
+kwriteconfig5 --file kdeglobals --group KScreen --key ScreenScaleFactors "$o=$s;"
+kwriteconfig5 --file kcmfonts --group General --key forceFontDPI $((96 * s))
+qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+  "panels().forEach(p => p.height = 44 * $s)" >/dev/null 2>&1
+qdbus org.kde.ksmserver /KSMServer logout 0 0 0 >/dev/null 2>&1
+for _ in $(seq 30); do pgrep -u "$(id -u)" -x ksmserver >/dev/null || break; sleep 1; done
+echo relogin
+"#;
+
+/// Plasma on Wayland at scale `$s`, at once, kept in KWin's config.
+const PLASMA_WAYLAND_SCALE: &str = r#"o() { kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g'; }
+o | grep -q "Scale: $s$" ||
+  kscreen-doctor "output.$(o | awk '/^Output:/ { print $3; exit }').scale.$s" >/dev/null 2>&1
+"#;
+
+/// Hyprland at scale `$s`, over its config's 1, until it reads its config again.
+const HYPRLAND_SCALE: &str = r#"hyprctl monitors | grep -q "scale: $s.00" ||
+  hyprctl keyword monitor ,preferred,auto,$s >/dev/null
+"#;
+
+/// Sets the desktop's scale to the screen's, at a start that boots the VM: VZ gives Linux no
+/// density, so a desktop draws a 2x screen at 1x until told. Each keeps it in its settings, so a
+/// VM started again at the same scale changes nothing.
+pub fn linux_scale(vm: &Vm) -> io::Result<()> {
+  // The session's process, for a desktop that takes its scale at a login.
+  let (script, session) = match find(&vm.config.system)?.desktop {
+    Desktop::Xfce => (XFCE_SCALE, ""),
+    Desktop::Gnome | Desktop::GnomeWayland => (GNOME_SCALE, ""),
+    Desktop::Cinnamon => (CINNAMON_SCALE, "cinnamon"),
+    Desktop::Plasma => (PLASMA_SCALE, "ksmserver"),
+    Desktop::PlasmaWayland => (PLASMA_WAYLAND_SCALE, ""),
+    Desktop::Hyprland => (HYPRLAND_SCALE, ""),
+    Desktop::Own => return Ok(()),
+  };
+
+  let s = vm.config.screen().scale;
+  if ssh::output(vm, &format!("{}s={s}\n{script}", ssh::LINUX_SESSION))? == "relogin" {
+    ssh::output(vm, &RELOGIN.replace("{user}", USER).replace("{session}", session))?;
+    desktop(vm)?;
+  }
+
+  Ok(())
+}
+
+/// The desktop's session ended and begun again, the display manager logging in again: the old
+/// session gone first, or its processes would pass for the new one's, killed after 30 seconds.
+const RELOGIN: &str = r#"sudo -n systemctl stop display-manager
+for _ in $(seq 30); do pgrep -u {user} -x {session} >/dev/null || break; sleep 1; done
+sudo -n pkill -KILL -u {user} -x {session}
+sudo -n systemctl start display-manager
+"#;
 
 /// The host's time zone, such as `Europe/Sofia`, for the guest.
 fn timezone() -> String {

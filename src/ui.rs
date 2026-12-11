@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, fs, io, mem, thread};
 
 use crate::system::Desktop;
-use crate::vm::{Os, Vm};
+use crate::vm::{Os, Screen, Vm};
 use crate::{bad, permissions, run, ssh, system, windows};
 
 /// agent-desktop (vercel-labs/agent-desktop, Apache-2.0): its release's arm64 archives.
@@ -364,7 +364,10 @@ pub fn click(
   if vm.config.os() == Os::Linux && !window.id.is_empty() {
     let (active, all) = match desktop.wayland() {
       true => clients(&compositor(&vm, desktop)?),
-      false => stack(&ssh::output(&vm, &format!("sh -c {}", ssh::quote(STACK)))?),
+      false => {
+        let out = ssh::output(&vm, &format!("sh -c {}", ssh::quote(STACK)))?;
+        stack(&out, scale(&vm))
+      }
     };
 
     let like = |c: &&Client| c.window.name == window.name && c.window.frame == window.frame;
@@ -563,7 +566,21 @@ fn windows(vm: &Vm) -> io::Result<Vec<Node>> {
 
   let desktop = desktop(vm)?;
   if !desktop.wayland() {
-    return Ok(all.items().iter().filter(shown).map(window).collect());
+    let mut nodes: Vec<Node> = all.items().iter().filter(shown).map(window).collect();
+    // At 2x agent-desktop takes GTK's shadow, which X gives in pixels, off a frame in points as
+    // if in points: X's frame instead, of the window of that title around it.
+    let scale = scale(vm);
+    if vm.config.os() == Os::Linux && scale != 1.0 {
+      let (_, clients) = stack(&ssh::output(vm, &format!("sh -c {}", ssh::quote(STACK)))?, scale);
+      for node in &mut nodes {
+        let around = |c: &&Client| c.window.name == node.name && within(node.frame, c.window.frame);
+        if let Some(c) = clients.iter().find(around) {
+          node.frame = c.window.frame;
+        }
+      }
+    }
+
+    return Ok(nodes);
   }
 
   let screen = compositor(vm, desktop)?;
@@ -781,8 +798,9 @@ impl From<&Shown> for Client {
 }
 
 /// X's active window and the windows it shows, top to bottom, from `STACK`'s lines. A frame is
-/// as agent-desktop gives a window's: the window manager's frame in, GTK's shadow out.
-fn stack(out: &str) -> (String, Vec<Client>) {
+/// as agent-desktop gives a window's: the window manager's frame in, GTK's shadow out, in points,
+/// X's pixels over the desktop's `scale`, cut to whole points as GDK and so AT-SPI cut them.
+fn stack(out: &str, scale: f64) -> (String, Vec<Client>) {
   let id = |x: &str| -> String {
     let id = x.strip_prefix("window id # ").and_then(|x| x.split(',').next());
     id.unwrap_or_default().into()
@@ -819,6 +837,10 @@ fn stack(out: &str) -> (String, Vec<Client>) {
       }
       _ => {}
     }
+  }
+
+  for c in &mut all {
+    c.window.frame = c.window.frame.map(|x| (x / scale).trunc());
   }
 
   (active, all)
@@ -1423,13 +1445,19 @@ fn in_menu(nodes: &[Node], node: &Node, frame: [f64; 4]) -> bool {
   let Some(menu) = nodes[..at].iter().rposition(|x| x.depth < node.depth) else { return false };
   let depth = nodes[menu].depth;
   let mut items = nodes[menu + 1..].iter().take_while(|x| x.depth > depth);
-  let [left, top, w, h] = frame;
-  let inside = |x: &Node| {
-    let [l, t, iw, ih] = x.frame;
-    l >= left && t >= top && l + iw <= left + w && t + ih <= top + h
-  };
+  nodes[menu].role == "menu" && items.all(|x| x.depth > depth + 1 || within(x.frame, frame))
+}
 
-  nodes[menu].role == "menu" && items.all(|x| x.depth > depth + 1 || inside(x))
+/// The scale of the screen a Linux VM runs with, which its config may since have changed: 1 for
+/// one an older trivm started, which drew Linux at 1x and knows no `screen` request.
+fn scale(vm: &Vm) -> f64 {
+  let screen = crate::ask(vm, "screen", "").and_then(|x| Screen::parse(&x, Os::Linux));
+  screen.map_or(1.0, |x| x.scale)
+}
+
+/// Whether the frame lies in `outer`.
+fn within([x, y, w, h]: [f64; 4], [left, top, width, height]: [f64; 4]) -> bool {
+  x >= left && y >= top && x + w <= left + width && y + h <= top + height
 }
 
 /// Whether the window is in front: the menu bar, with no id, one focused, or one listed before the
@@ -1844,7 +1872,7 @@ _GTK_FRAME_EXTENTS = 26, 26, 23, 29
 _NET_WM_NAME = "Shadow\\n\n\t\001"
 window 0x800036 -1 0 1 1080
 _NET_WM_NAME:  not found."#;
-    let (active, all) = stack(out);
+    let (active, all) = stack(out, 1.0);
     assert_eq!(active, "0x1200007");
     let lines: Vec<String> =
       all.iter().map(|c| format!("{} {} {}", c.id, c.owner, c.window.line())).collect();
@@ -1857,6 +1885,11 @@ _NET_WM_NAME:  not found."#;
         "0x800036  window -1,0 1x1080"
       ]
     );
+
+    // At 2x, in points: xfce4-terminal and its frame as X had them at 1012,858.
+    let out = "window 0x2800003 1012 858 1636 814\n_NET_FRAME_EXTENTS = 12, 12, 58, 12\n";
+    let (_, all) = stack(out, 2.0);
+    assert_eq!(all[0].window.frame, [500.0, 400.0, 830.0, 442.0]);
   }
 
   #[test]

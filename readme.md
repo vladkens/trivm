@@ -64,7 +64,8 @@ trivm open macos-27                         # look at it in a window
 ```
 
 `trivm help` lists the commands, `trivm help <command>` explains one. The guest's user is `user`,
-password `1234`.
+password `1234`. `create` sizes a VM's screen to fit `trivm open`'s window on your display a pixel
+for a pixel, sharp on Retina; `--screen` sets another.
 
 ## 🖥️ Systems
 

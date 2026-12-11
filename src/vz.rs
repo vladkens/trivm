@@ -567,6 +567,7 @@ fn handle(req: &str) -> io::Result<String> {
     ["key", keys, "down"] => display::keys(keys, Some(true), &act),
     ["key", keys, "up"] => display::keys(keys, Some(false), &act),
     ["open"] => main(|s, mtm| s.display.open(mtm).map(|_| String::new())),
+    ["screen"] => main(|s, _| Ok(s.display.screen.to_string())),
     ["lit"] => main(|s, _| s.display.lit().map(|x| format!("{x:.2}"))),
     _ => Err(bad(format!("unknown request: {head}"))),
   }
